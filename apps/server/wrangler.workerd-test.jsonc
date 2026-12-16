@@ -1,0 +1,18 @@
+// Minimal wrangler config for @cloudflare/vitest-pool-workers smoke tests only.
+// No Static Assets binding — API-only worker entry (apps/server/src/worker.ts).
+// Production config remains repo-root wrangler.jsonc.
+{
+  "name": "beacon-workerd-test",
+  "main": "src/worker.ts",
+  // Match installed workerd binary support window on local Windows (pool still
+  // may skip on win32 — see scripts/run-workerd-smoke.mjs).
+  "compatibility_date": "2026-03-10",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "beacon-workerd-test",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "../../packages/db/migrations"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["node"]
+  },
+  "include": ["src/**/*"],
+  "exclude": [
+    "src/**/*.workerd.test.ts",
+    "src/test/apply-d1-migrations.ts",
+    "src/test/cloudflare-test-env.d.ts"
+  ],
+  "references": []
+}

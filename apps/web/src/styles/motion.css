@@ -1,0 +1,91 @@
+/**
+ * Motion system + a11y focus ring (design.md §6.2 / R27.5 / R28).
+ * Duration ladder: 150 / 300 / 600ms. Single easing: --hp-ease.
+ * Continuous backdrop drift and optional weather effects are not UI feedback.
+ */
+
+:root {
+  --hp-duration-fast: 150ms;
+  --hp-duration: 300ms;
+  --hp-duration-slow: 600ms;
+  --hp-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --hp-focus-ring-width: 2px;
+  --hp-focus-ring-offset: 2px;
+}
+
+/* Visible focus ring from --hp-accent (R27.5). Prefer :focus-visible. */
+:where(
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="option"],
+  [role="menuitem"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: var(--hp-focus-ring-width) solid var(--hp-accent);
+  outline-offset: var(--hp-focus-ring-offset);
+}
+
+/* Search field uses the shell accent glow; avoid double ring on the input. */
+.hp-search-input:focus,
+.hp-search-input:focus-visible {
+  outline: none;
+}
+
+/* Panel-level transition helper (settings / dialogs). */
+.hp-motion-panel {
+  transition:
+    opacity var(--hp-duration-slow) var(--hp-ease),
+    transform var(--hp-duration-slow) var(--hp-ease);
+}
+
+.hp-motion-hover {
+  transition:
+    transform var(--hp-duration-fast) var(--hp-ease),
+    opacity var(--hp-duration-fast) var(--hp-ease);
+}
+
+.hp-motion-place {
+  transition:
+    transform var(--hp-duration) var(--hp-ease),
+    opacity var(--hp-duration) var(--hp-ease);
+}
+
+/**
+ * prefers-reduced-motion: collapse all durations and pause backdrop drift.
+ * (design.md §6.2 / R28.4)
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .hp-backdrop {
+    animation-play-state: paused !important;
+  }
+
+  /* The drift itself runs on the ambient sub-layer (design.md §6.5). */
+  .hp-backdrop__ambient {
+    animation-play-state: paused !important;
+  }
+
+  .hp-card:hover,
+  .hp-stagger-item {
+    transform: none;
+  }
+
+  .hp-stagger-item {
+    animation: none;
+    opacity: 1;
+  }
+}

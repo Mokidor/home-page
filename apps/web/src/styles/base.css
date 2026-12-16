@@ -1,0 +1,119 @@
+/**
+ * Base reset + fonts + reduced-motion (design.md §6.2, §6.6 / R26).
+ * Self-hosted Latin variable fonts; CJK always uses the system stack.
+ */
+
+/* --- Self-hosted Latin variable fonts (font-display: swap) --- */
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/fonts/SpaceGrotesk-Variable.woff2") format("woff2");
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/Inter-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Body: Inter for Latin, then CJK system stack (no CJK webfont download). */
+  --hp-font-body:
+    "Inter",
+    -apple-system,
+    "PingFang SC",
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Noto Sans CJK SC",
+    sans-serif;
+  /* Display: Space Grotesk for clock / tabs / titles; same CJK fallback. */
+  --hp-font-display: "Space Grotesk", var(--hp-font-body);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+/*
+ * Mobile/iOS baseline.
+ *  - tap-highlight: WebKit paints a grey box over a tapped <a>, which reads as a
+ *    smudge on a glass card; the card has its own pressed feedback instead.
+ *  - text-size-adjust: stop iOS Safari inflating body text in landscape.
+ *  - overscroll-behavior-y: no rubber-band bounce past the fixed backdrop.
+ */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior-y: none;
+}
+
+a,
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  /*
+   * Opaque base floor. It lives on `html` (not `body`) because `body` must stay
+   * transparent for the fixed .hp-backdrop at z-index: -1 to show through — an
+   * opaque body paints over a negative-z-index child and hides the wallpaper.
+   */
+  background-color: var(--hp-bg, #07080a);
+}
+
+body {
+  background-color: transparent;
+  color: var(--hp-text, #f2f4f8);
+  font-family: var(--hp-font-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Display faces for brand moments (design §6.6). */
+.hp-clock-time,
+.hp-tab,
+.hp-group-title {
+  font-family: var(--hp-font-display);
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .hp-backdrop {
+    animation-play-state: paused;
+  }
+}

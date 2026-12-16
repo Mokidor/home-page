@@ -1,0 +1,31 @@
+{
+  "name": "@beacon/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/node.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:workerd": "node scripts/run-workerd-smoke.mjs"
+  },
+  "dependencies": {
+    "@beacon/db": "workspace:*",
+    "@beacon/shared": "workspace:*",
+    "@hono/node-server": "^2.0.12",
+    "@libsql/client": "^0.15.9",
+    "drizzle-orm": "0.45.1",
+    "hono": "^4.12.0",
+    "tsx": "^4.20.3",
+    "zod": "^3.25.67"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.12.21",
+    "@types/node": "^22.15.30",
+    "fast-check": "^4.1.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.72.0"
+  }
+}

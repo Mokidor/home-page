@@ -1,0 +1,30 @@
+{
+  "name": "beacon",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Beacon personal homepage navigation",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "packageManager": "pnpm@11.12.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @beacon/server --filter @beacon/web dev",
+    "dev:server": "pnpm --filter @beacon/server dev",
+    "dev:web": "pnpm --filter @beacon/web dev",
+    "build": "pnpm -r --filter @beacon/shared --filter @beacon/db --filter @beacon/server --filter @beacon/web run build",
+    "typecheck": "pnpm -r run typecheck",
+    "lint:rules": "node --import tsx scripts/lint-rules.ts",
+    "budget:gzip": "node --import tsx scripts/report-gzip.ts",
+    "test": "pnpm -r --if-present run test",
+    "test:scripts": "vitest run --config scripts/vitest.config.ts",
+    "smoke": "pnpm --filter @beacon/server exec vitest run src/node.smoke.test.ts",
+    "db:generate": "pnpm --filter @beacon/db run generate",
+    "db:migrate": "pnpm --filter @beacon/db run migrate"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "fast-check": "^4.1.1"
+  }
+}

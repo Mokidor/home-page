@@ -1,0 +1,853 @@
+/**
+ * Settings panel isolated scope (Requirement 23.5).
+ * Uses `.bs-settings*` class names outside the Theme Contract (.hp-*) so
+ * `#hp-user` custom CSS targeting contract classes cannot restyle this panel.
+ */
+
+/*
+ * Chrome entry buttons (settings gear, theme toggle) live in the top-right of
+ * the shell, i.e. ON the page surface — so they must follow the active scheme.
+ * They previously hardcoded dark-mode values (near-white icon on a 7% white
+ * fill), which rendered white-on-cream and effectively invisible in the light
+ * scheme. Colors now flow through --hp-* tokens like the rest of the chrome;
+ * the .bs- prefix still keeps `#hp-user` custom CSS from restyling the panel.
+ */
+.bs-settings-entry {
+  appearance: none;
+  border: 1px solid var(--hp-control-border);
+  background: var(--hp-control-bg);
+  color: var(--hp-text);
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: inset 0 0 12px -4px var(--hp-control-glow);
+  backdrop-filter: blur(var(--hp-blur)) saturate(1.4);
+  -webkit-backdrop-filter: blur(var(--hp-blur)) saturate(1.4);
+  transition:
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-settings-entry:hover {
+  background: var(--hp-control-bg-hover);
+  transform: scale(1.06);
+  box-shadow: inset 0 0 14px -3px var(--hp-control-glow-strong);
+  border-color: var(--hp-control-border-strong);
+}
+
+.bs-settings-entry:active {
+  transform: scale(0.94);
+  background: var(--hp-control-bg-active);
+}
+
+.bs-settings-entry:focus-visible {
+  outline: 2px solid var(--hp-accent);
+  outline-offset: 2px;
+}
+
+.bs-settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: bs-backdrop-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes bs-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.bs-settings-panel {
+  width: min(100%, 32rem);
+  max-height: min(90dvh, 40rem);
+  overflow: auto;
+  border-radius: 20px;
+  background: rgba(18, 20, 26, 0.78);
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.45),
+    0 4px 16px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(40px) saturate(1.6);
+  -webkit-backdrop-filter: blur(40px) saturate(1.6);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    "PingFang SC",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    sans-serif;
+  position: relative;
+  isolation: isolate;
+  animation: bs-panel-in 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Inner rim glow — Liquid Glass signature */
+.bs-settings-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 24px -6px rgba(255, 255, 255, 0.3);
+  z-index: 1;
+}
+
+/* Cinematic grain overlay (programmatic SVG noise, §3.4) */
+.bs-settings-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.02;
+  z-index: 2;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 120px 120px;
+}
+
+@keyframes bs-panel-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.bs-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid color-mix(in srgb, #ffffff 8%, transparent);
+  position: sticky;
+  top: 0;
+  background: #12141a;
+  z-index: 1;
+}
+
+.bs-settings-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.bs-settings-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #8a919e;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bs-settings-close:hover {
+  color: #f2f4f8;
+  background: color-mix(in srgb, #ffffff 6%, transparent);
+}
+
+.bs-settings-close:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-settings-body {
+  padding: 12px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.bs-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bs-settings-section-title {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8a919e;
+}
+
+.bs-settings-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #ff5c5c 14%, transparent);
+  color: #ffb4b4;
+  font-size: 0.875rem;
+}
+
+.bs-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bs-settings-choice {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  padding: 8px 12px;
+  border-radius: 999px;
+  color: #8a919e;
+  background: color-mix(in srgb, #ffffff 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 6%, transparent);
+  transition:
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-settings-choice:hover {
+  color: #f2f4f8;
+}
+
+.bs-settings-choice[data-active="true"] {
+  color: #07080a;
+  background: #3ee0c0;
+  box-shadow: none;
+}
+
+.bs-settings-choice:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-settings-choice:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bs-settings-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ffffff 4%, transparent);
+}
+
+.bs-settings-toggle-label {
+  font-size: 0.9rem;
+  color: #f2f4f8;
+}
+
+.bs-settings-switch {
+  appearance: none;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  border: 0;
+  background: color-mix(in srgb, #ffffff 14%, transparent);
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-settings-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #f2f4f8;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-settings-switch[aria-checked="true"] {
+  background: #3ee0c0;
+}
+
+.bs-settings-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+.bs-settings-switch:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-settings-engine-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bs-settings-engine-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ffffff 4%, transparent);
+}
+
+.bs-settings-engine-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bs-settings-engine-name {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #f2f4f8;
+}
+
+.bs-settings-engine-bang {
+  font-size: 0.75rem;
+  color: #8a919e;
+}
+
+.bs-settings-engine-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bs-settings-btn {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: #f2f4f8;
+  background: color-mix(in srgb, #ffffff 8%, transparent);
+}
+
+.bs-settings-btn:hover {
+  background: color-mix(in srgb, #ffffff 12%, transparent);
+}
+
+.bs-settings-btn:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-settings-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bs-settings-btn-danger {
+  color: #ffb4b4;
+}
+
+.bs-settings-btn-primary {
+  background: #3ee0c0;
+  color: #07080a;
+}
+
+.bs-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ffffff 3%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 6%, transparent);
+}
+
+.bs-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bs-settings-field label {
+  font-size: 0.75rem;
+  color: #8a919e;
+}
+
+.bs-settings-field input {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 0.875rem;
+  color: #f2f4f8;
+  background: color-mix(in srgb, #ffffff 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 8%, transparent);
+}
+
+.bs-settings-field input:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 1px;
+}
+
+.bs-settings-form-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.bs-settings-footer {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, #ffffff 8%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: #8a919e;
+}
+
+.bs-settings-toast {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #ffb4b4;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Wallpaper section                                                           */
+/* -------------------------------------------------------------------------- */
+
+.bs-wallpaper-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bs-wallpaper-chip {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  padding: 7px 14px;
+  border-radius: 999px;
+  color: #8a919e;
+  background: color-mix(in srgb, #ffffff 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 7%, transparent);
+  transition:
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-chip:hover {
+  color: #f2f4f8;
+  background: color-mix(in srgb, #ffffff 9%, transparent);
+}
+
+.bs-wallpaper-chip:active {
+  transform: scale(0.96);
+}
+
+.bs-wallpaper-chip.active {
+  color: #07080a;
+  background: #3ee0c0;
+  box-shadow:
+    0 0 12px color-mix(in srgb, #3ee0c0 35%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 25%, transparent);
+}
+
+.bs-wallpaper-chip:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-wallpaper-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ffffff 3%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 6%, transparent);
+  animation: bs-fade-slide-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes bs-fade-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bs-wallpaper-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: #f2f4f8;
+}
+
+.bs-wallpaper-label input[type="color"] {
+  appearance: none;
+  border: 0;
+  width: 36px;
+  height: 28px;
+  border-radius: 8px;
+  cursor: pointer;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 14%, transparent);
+  transition: box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-label input[type="color"]:hover {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, #ffffff 20%, transparent),
+    0 0 8px color-mix(in srgb, #3ee0c0 20%, transparent);
+}
+
+.bs-wallpaper-label input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 3px;
+}
+
+.bs-wallpaper-label input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 5px;
+}
+
+.bs-wallpaper-label input[type="range"] {
+  flex: 1;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, #ffffff 14%, transparent);
+  cursor: pointer;
+}
+
+.bs-wallpaper-label input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #3ee0c0;
+  box-shadow: 0 0 6px color-mix(in srgb, #3ee0c0 40%, transparent);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-label input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+}
+
+.bs-wallpaper-label input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #3ee0c0;
+  box-shadow: 0 0 6px color-mix(in srgb, #3ee0c0 40%, transparent);
+}
+
+.bs-wallpaper-url {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.bs-wallpaper-url input[type="url"] {
+  appearance: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #f2f4f8;
+  background: color-mix(in srgb, #ffffff 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 8%, transparent);
+  transition: box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-url input[type="url"]:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, #3ee0c0 50%, transparent),
+    0 0 12px color-mix(in srgb, #3ee0c0 15%, transparent);
+}
+
+.bs-wallpaper-url input[type="url"]::placeholder {
+  color: #8a919e;
+}
+
+.bs-wallpaper-notice {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #8a919e;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #ffffff 3%, transparent);
+  border-left: 2px solid color-mix(in srgb, #3ee0c0 40%, transparent);
+}
+
+.bs-wallpaper-ambient {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: #f2f4f8;
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+.bs-wallpaper-ambient input[type="checkbox"] {
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #ffffff 14%, transparent);
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-ambient input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f2f4f8;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-wallpaper-ambient input[type="checkbox"]:checked {
+  background: #3ee0c0;
+}
+
+.bs-wallpaper-ambient input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+
+.bs-wallpaper-ambient input[type="checkbox"]:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Custom CSS editor                                                           */
+/* -------------------------------------------------------------------------- */
+
+.bs-css-editor-host {
+  margin: 8px 0;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--hp-control-border, rgba(0, 0, 0, 0.18));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--hp-bg, #101014) 55%, transparent);
+}
+
+.bs-css-revisions {
+  margin-top: 12px;
+}
+
+.bs-css-revision-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.bs-css-revision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.bs-css-revision-meta {
+  flex: 0 0 auto;
+  color: #8a919e;
+  font-variant-numeric: tabular-nums;
+}
+
+.bs-css-revision-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Data management section                                                     */
+/* -------------------------------------------------------------------------- */
+
+.bs-data-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #8a919e;
+  line-height: 1.5;
+}
+
+/* Field-level help under engine inputs (bang convention, {q} placeholder). */
+.bs-settings-hint {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: #8a919e;
+  line-height: 1.45;
+}
+
+.bs-data-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bs-data-strategy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ffffff 3%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ffffff 6%, transparent);
+}
+
+.bs-data-strategy-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: #f2f4f8;
+  cursor: pointer;
+}
+
+.bs-data-strategy-label input[type="radio"] {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, #ffffff 25%, transparent);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bs-data-strategy-label input[type="radio"]:checked {
+  border-color: #3ee0c0;
+  box-shadow: inset 0 0 0 3px #12141a, inset 0 0 0 5px #3ee0c0;
+}
+
+.bs-data-strategy-label input[type="radio"]:focus-visible {
+  outline: 2px solid #3ee0c0;
+  outline-offset: 2px;
+}
+
+.bs-data-success {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #3ee0c0 12%, transparent);
+  color: #7cf0d8;
+  font-size: 0.85rem;
+  border-left: 2px solid #3ee0c0;
+  animation: bs-fade-slide-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.bs-data-confirm {
+  padding: 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, #ff5c5c 6%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #ff5c5c 20%, transparent);
+  animation: bs-fade-slide-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.bs-data-confirm p {
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  color: #ffb4b4;
+  line-height: 1.5;
+}
+
+.bs-data-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reduced motion                                                              */
+/* -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .bs-settings-backdrop,
+  .bs-settings-panel,
+  .bs-wallpaper-chip,
+  .bs-wallpaper-controls,
+  .bs-wallpaper-label input[type="color"],
+  .bs-wallpaper-label input[type="range"]::-webkit-slider-thumb,
+  .bs-wallpaper-ambient input[type="checkbox"],
+  .bs-wallpaper-ambient input[type="checkbox"]::after,
+  .bs-data-success,
+  .bs-data-confirm {
+    animation: none;
+    transition: none;
+  }
+}

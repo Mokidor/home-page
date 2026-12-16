@@ -1,0 +1,12 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+# Build-script approvals. In CI (CI=true) an UNDECIDED entry is fatal
+# (ERR_PNPM_IGNORED_BUILDS, exit 1), so every package with a postinstall must be
+# an explicit true/false — not a placeholder. sharp is an optional transitive of
+# miniflare/wrangler (image resizing) that nothing here uses, so its native
+# build is declined; esbuild and workerd are needed and built.
+allowBuilds:
+  esbuild: true
+  sharp: false
+  workerd: true

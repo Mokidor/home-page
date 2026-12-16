@@ -1,0 +1,129 @@
+/* This layer belongs inside the fixed wallpaper, below all controls. */
+.hp-weather-effects {
+  --hp-vapor: 173 198 242;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+}
+
+.hp-weather-effects[data-day="true"] {
+  --hp-vapor: 234 244 255;
+}
+
+.hp-weather-effects canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hp-weather-effects::before,
+.hp-weather-effects::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* Clear light: diffuse sunlight and faint shafts, or high-altitude stars. */
+.hp-weather-effects[data-kind="clear"] canvas {
+  height: 46%;
+}
+
+.hp-weather-effects[data-kind="clear"][data-day="true"]::before {
+  background: radial-gradient(ellipse 58% 85% at 19% -12%, rgb(255 224 149 / 39%), transparent 78%);
+}
+
+.hp-weather-effects[data-kind="clear"][data-day="true"]::after {
+  inset: -12%;
+  background: conic-gradient(from 130deg at 22% 0%, transparent,
+    rgb(255 230 176 / 7%) 8deg, transparent 17deg,
+    rgb(255 239 205 / 11%) 23deg, transparent 26deg,
+    rgb(255 236 190 / 6%) 39deg, transparent 45deg);
+  mask-image: linear-gradient(#000, transparent 77%);
+  transform-origin: 22% 0%;
+  animation: hp-sun-rays 21s ease-in-out infinite alternate;
+}
+
+.hp-weather-effects[data-kind="clear"][data-day="false"]::after {
+  inset: 6% auto auto 73%;
+  width: clamp(65px, 10vw, 165px);
+  height: 1px;
+  border-radius: 50%;
+  opacity: 0;
+  background: linear-gradient(90deg, white, rgb(181 222 255 / 76%) 13%, transparent);
+  box-shadow: 0 0 6px rgb(191 222 255 / 30%);
+  transform-origin: left;
+  animation: hp-meteor 15s linear 2s infinite;
+}
+
+/* Two soft cloud banks move at different depths without a canvas or JS loop. */
+.hp-weather-effects:is([data-kind="cloudy"], [data-kind="fog"])::before,
+.hp-weather-effects:is([data-kind="cloudy"], [data-kind="fog"])::after {
+  inset: 0 -18%;
+  background:
+    radial-gradient(ellipse 38% 36% at 15% 4%, rgb(var(--hp-vapor) / 30%), transparent 80%),
+    radial-gradient(ellipse 27% 21% at 37% 9%, rgb(var(--hp-vapor) / 19%), transparent 78%),
+    radial-gradient(ellipse 46% 30% at 88% 10%, rgb(var(--hp-vapor) / 29%), transparent 85%);
+  animation: hp-cloud-drift 45s ease-in-out infinite alternate;
+}
+
+.hp-weather-effects:is([data-kind="cloudy"], [data-kind="fog"])::after {
+  opacity: .66;
+  top: 9%;
+  animation: hp-cloud-drift 31s ease-in-out infinite alternate-reverse;
+}
+
+.hp-weather-effects[data-kind="fog"]::before,
+.hp-weather-effects[data-kind="fog"]::after {
+  background:
+    radial-gradient(ellipse 34% 11% at 17% 51%, rgb(var(--hp-vapor) / 35%), transparent),
+    radial-gradient(ellipse 52% 9% at 62% 56%, rgb(var(--hp-vapor) / 28%), transparent),
+    radial-gradient(ellipse 43% 16% at 88% 48%, rgb(var(--hp-vapor) / 33%), transparent),
+    linear-gradient(transparent 23%, rgb(var(--hp-vapor) / 13%) 56%, transparent 80%);
+}
+
+.hp-weather-effects[data-kind="rain"]::before,
+.hp-weather-effects[data-kind="storm"]::before {
+  background: linear-gradient(rgb(10 27 56 / 26%), rgb(var(--hp-vapor) / 7%) 54%, transparent);
+}
+
+.hp-weather-effects[data-kind="snow"]::before {
+  background: linear-gradient(rgb(var(--hp-vapor) / 17%), transparent 56%, rgb(var(--hp-vapor) / 10%));
+}
+
+/* One dim, localized cloud illumination, never a whole-screen flash. */
+.hp-weather-effects[data-kind="storm"]::after {
+  background: radial-gradient(ellipse 46% 52% at 19% 6%, rgb(218 222 255 / 31%), transparent);
+  opacity: 0;
+  animation: hp-distant-lightning 14s ease-out 3s infinite;
+}
+
+@keyframes hp-distant-lightning {
+  0%, 6%, 100% { opacity: 0; }
+  1.4% { opacity: .85; }
+}
+
+@keyframes hp-cloud-drift {
+  from { transform: translateX(-9%); }
+  to { transform: translateX(10%); }
+}
+
+@keyframes hp-sun-rays {
+  from { transform: rotate(-3deg); opacity: .6; }
+  to { transform: rotate(5deg); opacity: 1; }
+}
+
+@keyframes hp-meteor {
+  0% { transform: rotate(-24deg) translateX(0) scaleX(.1); opacity: 0; }
+  1% { opacity: .95; }
+  4.8%, 100% { transform: rotate(-24deg) translateX(-28vw) scaleX(1.2); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hp-weather-effects::before,
+  .hp-weather-effects::after {
+    animation: none !important;
+  }
+}

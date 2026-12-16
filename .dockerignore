@@ -1,0 +1,43 @@
+# Dependencies & build artifacts (rebuilt in image)
+node_modules
+**/node_modules
+**/dist
+*.tsbuildinfo
+
+# VCS / editor / agent scratch
+.git
+.gitignore
+.kiro
+.superpowers
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Secrets & local env (compose injects AUTH_PEPPER at runtime)
+.env
+.env.local
+.env.*.local
+.dev.vars
+
+# Runtime data
+data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Logs & caches
+logs
+*.log
+.cache
+.vite
+coverage
+.wrangler
+.turbo
+
+# Docs / CI not needed for image
+docs
+.github
+**/*.md
+!package.json

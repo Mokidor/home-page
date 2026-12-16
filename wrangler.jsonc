@@ -1,0 +1,33 @@
+// Cloudflare Workers + Static Assets (DESIGN.md §10.1 / design §3.2)
+// Deploy:
+//   pnpm build
+//   wrangler d1 migrations apply beacon --remote
+//   wrangler deploy
+// AUTH_PEPPER: `wrangler secret put AUTH_PEPPER` (or .dev.vars for local)
+// Never import programmatic migrate in worker.ts — only wrangler d1 migrations apply.
+{
+  "name": "beacon",
+  "main": "apps/server/src/worker.ts",
+  "compatibility_date": "2026-07-01",
+  "assets": {
+    "directory": "apps/web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // API always hits the Worker; other paths use free Static Assets.
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "beacon",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "packages/db/migrations"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+  // AUTH_PEPPER is a Worker secret (env.AUTH_PEPPER), not a plain var:
+  //   wrangler secret put AUTH_PEPPER
+  // Local: copy .env.example values into .dev.vars (gitignored).
+}

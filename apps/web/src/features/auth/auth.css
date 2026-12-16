@@ -1,0 +1,77 @@
+/* Auth UI: setup wizard + guest login entry (task 15.1–15.2) */
+
+.hp-setup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  width: 100%;
+  padding: clamp(16px, 4vw, 32px);
+}
+
+.hp-setup-card {
+  width: min(100%, 26rem);
+  padding: clamp(20px, 4vw, 28px);
+  border-radius: var(--hp-radius);
+  background: var(--hp-elevated, #16181d);
+  border: 1px solid color-mix(in srgb, var(--hp-text) 10%, transparent);
+  box-shadow: 0 16px 48px color-mix(in srgb, #000 40%, transparent);
+}
+
+.hp-setup-title {
+  margin: 0 0 6px;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.hp-setup-lead {
+  margin: 0 0 20px;
+  font-size: 0.9rem;
+  color: var(--hp-muted);
+  line-height: 1.45;
+}
+
+.hp-setup-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hp-setup-preset {
+  appearance: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: calc(var(--hp-radius) * 0.6);
+  border: 1px solid color-mix(in srgb, var(--hp-text) 14%, transparent);
+  background: transparent;
+  color: var(--hp-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.hp-setup-preset[data-active="true"],
+.hp-setup-preset[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--hp-accent) 55%, transparent);
+  color: var(--hp-accent);
+  background: color-mix(in srgb, var(--hp-accent) 12%, transparent);
+}
+
+.hp-setup-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hp-setup-switch input[type="checkbox"] {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--hp-accent);
+  cursor: pointer;
+}
+
+.hp-login-dialog .hp-form {
+  min-width: 0;
+  width: 100%;
+}

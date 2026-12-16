@@ -1,0 +1,36 @@
+# Beacon MVP — local / NAS / VPS (DESIGN.md §10.2)
+# Usage:
+#   cp .env.example .env   # set a strong AUTH_PEPPER
+#   docker compose up -d --build
+# SQLite persists on named volume → container path /data
+
+services:
+  beacon:
+    build: .
+    image: beacon:mvp
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      AUTH_PEPPER: ${AUTH_PEPPER:?Set AUTH_PEPPER in .env or the environment}
+      DATABASE_URL: ${DATABASE_URL:-file:/data/beacon.db}
+      PORT: "8080"
+      CAIYUN_WEATHER_TOKEN: ${CAIYUN_WEATHER_TOKEN:-}
+      OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY:-}
+    volumes:
+      - beacon-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+volumes:
+  beacon-data:

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: typecheck / lint / test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.12.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint rules
+        run: pnpm lint:rules
+
+      - name: Unit tests
+        run: pnpm test
+
+      # Order matters: scripts/report-gzip.test.ts has three assertions gated on
+      # a real apps/web/dist (and on dist/gzip-report.json, written by budget:gzip).
+      # Running test:scripts before the build made them skip unconditionally, so the
+      # build and the budget report must both come first.
+      - name: Build web
+        run: pnpm --filter @beacon/web build
+
+      - name: Gzip budget
+        run: pnpm budget:gzip
+
+      - name: Scripts tests
+        run: pnpm test:scripts
+
+  workerd:
+    name: workerd smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # workerd provides linux-64/linux-arm64 binaries; keep strict on ubuntu.
+    continue-on-error: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.12.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Workerd smoke tests
+        run: pnpm --filter @beacon/server run test:workerd
