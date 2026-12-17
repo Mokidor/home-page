@@ -1,0 +1,104 @@
+name: Deploy Cloudflare
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Bundle and verify config without deploying to Cloudflare"
+        type: boolean
+        default: false
+      skip_migrations:
+        description: "Skip remote D1 migrations"
+        type: boolean
+        default: false
+      worker_name:
+        description: "Override Worker name (defaults to CLOUDFLARE_WORKER_NAME var or wrangler.jsonc)"
+        type: string
+        required: false
+      d1_database_name:
+        description: "Override D1 database name (defaults to CLOUDFLARE_D1_NAME var or wrangler.jsonc)"
+        type: string
+        required: false
+  push:
+    branches: [main, master]
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, migrate D1, and deploy Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Automatic push deploys are opt-in via repo variable CLOUDFLARE_DEPLOY=true
+    # so forks without Cloudflare credentials never see failing push runs.
+    if: github.event_name == 'workflow_dispatch' || vars.CLOUDFLARE_DEPLOY == 'true'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.12.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate Cloudflare credentials
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN. See docs/cloudflare-deploy.md."
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Deploy to Cloudflare Workers + D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID || vars.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_D1_NAME: ${{ inputs.d1_database_name || vars.CLOUDFLARE_D1_NAME }}
+          CLOUDFLARE_WORKER_NAME: ${{ inputs.worker_name || vars.CLOUDFLARE_WORKER_NAME }}
+          CLOUDFLARE_CUSTOM_DOMAIN: ${{ vars.CLOUDFLARE_CUSTOM_DOMAIN }}
+          AUTH_PEPPER: ${{ secrets.AUTH_PEPPER }}
+          CAIYUN_WEATHER_TOKEN: ${{ secrets.CAIYUN_WEATHER_TOKEN }}
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS=(--skip-build --dry-run)
+          else
+            ARGS=(--skip-build --create-db --sync-secrets)
+            if [ "${{ inputs.skip_migrations }}" = "true" ]; then
+              ARGS+=(--skip-migrations)
+            fi
+          fi
+          node scripts/cf-deploy.mjs "${ARGS[@]}"
+
+      - name: Verify deployed /api/health
+        if: ${{ !inputs.dry_run && vars.CLOUDFLARE_DEPLOY_URL != '' }}
+        env:
+          DEPLOY_URL: ${{ vars.CLOUDFLARE_DEPLOY_URL }}
+        run: |
+          TARGET="${DEPLOY_URL%/}/api/health"
+          echo "Checking $TARGET"
+          RESPONSE=$(curl -fsS --retry 3 --retry-delay 3 "$TARGET")
+          echo "$RESPONSE"
+          echo "$RESPONSE" | grep -q '"status":"ok"'
