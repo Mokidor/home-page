@@ -638,6 +638,7 @@ describe("bootstrap routes", () => {
                   iconValue: r.iconValue,
                   accent: r.accent,
                   size: r.size,
+                  rarity: r.rarity,
                   position: r.position,
                   createdAt: r.createdAt,
                   updatedAt: r.updatedAt,

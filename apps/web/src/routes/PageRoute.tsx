@@ -8,6 +8,8 @@ import { useT } from "../copy";
 import { lucideIconProps } from "../lib/lucide";
 import { LoginEntry } from "../features/auth/LoginEntry";
 import { EditModeToggle } from "../features/edit/EditModeToggle";
+import { CardShowcase } from "../features/cards/CardShowcase";
+import { useCardShowcaseStore } from "../features/cards/card-showcase-store";
 import { EmptyState } from "../features/cards/EmptyState";
 import { Clock } from "../features/clock/Clock";
 import {
@@ -92,7 +94,14 @@ export function PageRoute({ actions }: { actions?: ReactNode } = {}) {
     if (useUiStore.getState().activePageSlug !== effectiveSlug) {
       setActivePageSlug(effectiveSlug);
     }
+    useCardShowcaseStore.getState().dismissImmediate();
   }, [effectiveSlug, setActivePageSlug]);
+
+  useEffect(() => {
+    if (editMode) {
+      useCardShowcaseStore.getState().dismissImmediate();
+    }
+  }, [editMode]);
 
   if (data && data.initialized === false) {
     return <Navigate to={{ pathname: "/setup", search }} replace />;
@@ -239,6 +248,7 @@ export function PageRoute({ actions }: { actions?: ReactNode } = {}) {
           </EditChrome>
         </div>
       </div>
+      <CardShowcase />
     </main>
   );
 }

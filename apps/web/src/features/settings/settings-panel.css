@@ -832,6 +832,26 @@
   gap: 8px;
 }
 
+.bs-settings-scale-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bs-settings-scale-value {
+  font-size: 0.82rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #f2f4f8;
+}
+
+.bs-settings-range {
+  width: 100%;
+  accent-color: #3ee0c0;
+  cursor: pointer;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Reduced motion                                                              */
 /* -------------------------------------------------------------------------- */

@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useMemo,
   useState,
   type CSSProperties,
@@ -28,6 +29,12 @@ import { deriveFaviconSources } from "../../lib/favicon";
 import { LUCIDE_STROKE_WIDTH } from "../../lib/lucide";
 import { useT } from "../../copy";
 import { HP_CLASS } from "../../theme/contract";
+import { RARITY_ACCENT, resolveCardRarity } from "./card-rarity";
+import {
+  canShowcaseInViewport,
+  useCardShowcaseStore,
+  type ShowcaseTilt,
+} from "./card-showcase-store";
 
 export interface LinkCardProps {
   link: Link;
@@ -35,6 +42,8 @@ export interface LinkCardProps {
   staggerIndex?: number;
   /** Display order within the current group, independent of the animation cap. */
   ordinal?: number;
+  /** Optional parent group name shown in the enlarged center showcase. */
+  groupName?: string;
   /** Admin edit mode: show edit affordance. */
   editMode?: boolean;
   onEdit?: () => void;
@@ -110,7 +119,7 @@ const SITE_ART = new Map<string, [LucideIcon, string]>([
   ["notion.so", [NotebookText, "#e0d3ff"]],
 ]);
 
-function siteArt(url: string) {
+export function siteArt(url: string) {
   try {
     const host = new URL(url).hostname.replace(/^www\./, "");
     return SITE_ART.get(host);
@@ -130,7 +139,17 @@ function imageSources(link: Link): string[] {
 }
 
 /** Keyed by image identity in LinkCard so editing a failed URL retries immediately. */
-function CardIcon({ link, fallback }: { link: Link; fallback?: LucideIcon }) {
+export function CardIcon({
+  link,
+  fallback,
+  iconSize = 20,
+  className,
+}: {
+  link: Link;
+  fallback?: LucideIcon;
+  iconSize?: number;
+  className?: string;
+}) {
   const [index, setIndex] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const sources = useMemo(() => imageSources(link), [link.iconType, link.iconValue, link.url]);
@@ -139,12 +158,12 @@ function CardIcon({ link, fallback }: { link: Link; fallback?: LucideIcon }) {
 
   return (
     <span
-      className={`${HP_CLASS.cardIcon} hp-card-icon-wrap`}
+      className={className ?? `${HP_CLASS.cardIcon} hp-card-icon-wrap`}
       aria-hidden="true"
       data-loaded={loaded}
     >
       {!loaded && (Icon ? (
-        <Icon size={20} strokeWidth={LUCIDE_STROKE_WIDTH} />
+        <Icon size={iconSize} strokeWidth={LUCIDE_STROKE_WIDTH} />
       ) : (
         <span className="hp-card-icon-fallback" data-placeholder="true">
           {titleInitial(link.title)}
@@ -159,8 +178,8 @@ function CardIcon({ link, fallback }: { link: Link; fallback?: LucideIcon }) {
           loading="lazy"
           decoding="async"
           draggable={false}
-          width={32}
-          height={32}
+          width={iconSize >= 32 ? 64 : 32}
+          height={iconSize >= 32 ? 64 : 32}
           onLoad={() => setLoaded(true)}
           onError={() => {
             setLoaded(false);
@@ -174,19 +193,26 @@ function CardIcon({ link, fallback }: { link: Link; fallback?: LucideIcon }) {
 
 // Measure the stationary anchor. Tilting the hit target itself creates a feedback
 // loop as the pointer approaches an edge, especially on narrow cards.
-function tilt(event: ReactPointerEvent<HTMLAnchorElement>) {
-  if (event.pointerType === "touch") return;
+function tilt(event: ReactPointerEvent<HTMLAnchorElement>): ShowcaseTilt | null {
+  if (event.pointerType === "touch") return null;
   const card = event.currentTarget;
-  if (!card.dataset.pointer && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  if (!card.dataset.pointer && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    return null;
+  }
   const bounds = card.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
+  if (!bounds.width || !bounds.height) return null;
   const x = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
   const y = Math.min(1, Math.max(0, (event.clientY - bounds.top) / bounds.height));
-  card.style.setProperty("--hp-card-mx", `${(100 * x).toFixed(1)}%`);
-  card.style.setProperty("--hp-card-my", `${(100 * y).toFixed(1)}%`);
-  card.style.setProperty("--hp-card-rx", `${(16 * (0.5 - y)).toFixed(2)}deg`);
-  card.style.setProperty("--hp-card-ry", `${(20 * (x - 0.5)).toFixed(2)}deg`);
+  const mx = 100 * x;
+  const my = 100 * y;
+  const rx = 16 * (0.5 - y);
+  const ry = 20 * (x - 0.5);
+  card.style.setProperty("--hp-card-mx", `${mx.toFixed(1)}%`);
+  card.style.setProperty("--hp-card-my", `${my.toFixed(1)}%`);
+  card.style.setProperty("--hp-card-rx", `${rx.toFixed(2)}deg`);
+  card.style.setProperty("--hp-card-ry", `${ry.toFixed(2)}deg`);
   card.dataset.pointer = "in";
+  return { mx, my, rx: rx * 0.65, ry: ry * 0.65 };
 }
 
 function release(event: ReactPointerEvent<HTMLAnchorElement>) {
@@ -197,19 +223,69 @@ export function LinkCard({
   link,
   staggerIndex,
   ordinal,
+  groupName,
   editMode = false,
   onEdit,
 }: LinkCardProps) {
   const t = useT();
   const artwork = useMemo(() => siteArt(link.url), [link.url]);
+  const rarity = useMemo(() => resolveCardRarity(link), [link]);
+  const resolvedAccent = link.accent || artwork?.[1] || RARITY_ACCENT[rarity];
+  const showcased = useCardShowcaseStore(
+    (s) =>
+      s.entry !== null &&
+      s.entry.link.id === link.id &&
+      s.entry.phase !== "closing",
+  );
+
+  // Cancel any pending hover-intent timer if this card unmounts or enters edit mode.
+  useEffect(() => {
+    if (editMode) {
+      useCardShowcaseStore.getState().pointerLeaveSlot(link.id, -9999, -9999);
+    }
+    return () => {
+      useCardShowcaseStore.getState().pointerLeaveSlot(link.id, -9999, -9999);
+    };
+  }, [editMode, link.id]);
+
   const style: CSSProperties = {
-    ...accentStyle(link.accent || artwork?.[1]),
+    ...accentStyle(resolvedAccent),
     gridColumn: `span ${cardColumnSpan(link.size)}`,
     ...(staggerIndex != null ? { "--stagger-index": staggerIndex } : {}),
   };
   const cardNumber = ordinal ?? (staggerIndex ?? 0) + 1;
+
+  function triggerShowcase(event: ReactPointerEvent<HTMLAnchorElement>) {
+    if (editMode || event.pointerType === "touch") return;
+    if (!canShowcaseInViewport()) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    useCardShowcaseStore.getState().scheduleOpen(
+      {
+        link,
+        ordinal: cardNumber,
+        rarity,
+        groupName,
+        accent: resolvedAccent,
+        originRect: {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        anchorEl: event.currentTarget,
+      },
+      { x: event.clientX, y: event.clientY },
+    );
+  }
+
   return (
-    <div className="hp-card-shell" data-link-id={String(link.id)} data-size={link.size}>
+    <div
+      className="hp-card-shell"
+      data-link-id={String(link.id)}
+      data-size={link.size}
+      data-rarity={rarity}
+    >
       {editMode && onEdit && (
         <button
           type="button"
@@ -228,19 +304,50 @@ export function LinkCard({
         href={link.url}
         className={`${HP_CLASS.card}${staggerIndex != null && !editMode ? " hp-stagger-item" : ""}`}
         data-size={link.size}
+        data-rarity={rarity}
         data-editing={editMode}
+        data-showcased={showcased ? "true" : undefined}
         data-link-id={String(link.id)}
         style={style}
         title={link.description ? `${link.title} · ${link.description}` : link.title}
-        onPointerEnter={editMode ? undefined : tilt}
-        onPointerMove={editMode ? undefined : tilt}
-        onPointerLeave={release}
-        onPointerCancel={release}
+        onPointerEnter={
+          editMode
+            ? undefined
+            : (event) => {
+                tilt(event);
+                triggerShowcase(event);
+              }
+        }
+        onPointerMove={
+          editMode
+            ? undefined
+            : (event) => {
+                const nextTilt = tilt(event);
+                if (nextTilt) {
+                  useCardShowcaseStore
+                    .getState()
+                    .recordSlotPointer(link.id, event.clientX, event.clientY, nextTilt);
+                }
+              }
+        }
+        onPointerLeave={(event) => {
+          release(event);
+          useCardShowcaseStore
+            .getState()
+            .pointerLeaveSlot(link.id, event.clientX, event.clientY);
+        }}
+        onPointerCancel={(event) => {
+          release(event);
+          useCardShowcaseStore
+            .getState()
+            .pointerLeaveSlot(link.id, -9999, -9999);
+        }}
         onPointerUp={(event) => {
           if (event.pointerType !== "mouse") release(event);
         }}
       >
         <span className="hp-card-face">
+          <span className="hp-card-rarity-frame" aria-hidden="true" />
           <span className="hp-card-foil" aria-hidden="true" />
           <span className="hp-card-index" aria-hidden="true">
             {String(cardNumber).padStart(2, "0")}

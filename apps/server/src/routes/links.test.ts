@@ -341,4 +341,60 @@ describe("links routes", () => {
       ctx.close();
     }
   });
+
+  it("persists optional link rarity across POST/PATCH and rejects unknown tiers", async () => {
+    const ctx = await createTestApp();
+    try {
+      const { token } = await createSession(ctx.db, ctx.now());
+      const groupId = await defaultGroupId(ctx);
+
+      const create = await ctx.app.request("http://localhost/api/links", {
+        method: "POST",
+        headers: writeHeaders(token),
+        body: JSON.stringify({
+          groupId,
+          title: "Gacha",
+          url: "https://gacha.example",
+          rarity: "SSR",
+        }),
+      });
+      expect(create.status).toBe(201);
+      const created = linkResponseSchema.parse(await create.json());
+      expect(created.rarity).toBe("SSR");
+
+      const upgrade = await ctx.app.request(
+        `http://localhost/api/links/${created.id}`,
+        {
+          method: "PATCH",
+          headers: writeHeaders(token),
+          body: JSON.stringify({ rarity: "UR" }),
+        },
+      );
+      expect(upgrade.status).toBe(200);
+      expect(linkResponseSchema.parse(await upgrade.json()).rarity).toBe("UR");
+
+      const clear = await ctx.app.request(
+        `http://localhost/api/links/${created.id}`,
+        {
+          method: "PATCH",
+          headers: writeHeaders(token),
+          body: JSON.stringify({ rarity: null }),
+        },
+      );
+      expect(clear.status).toBe(200);
+      expect(linkResponseSchema.parse(await clear.json()).rarity).toBeNull();
+
+      const invalid = await ctx.app.request(
+        `http://localhost/api/links/${created.id}`,
+        {
+          method: "PATCH",
+          headers: writeHeaders(token),
+          body: JSON.stringify({ rarity: "EX" }),
+        },
+      );
+      expect(invalid.status).toBe(400);
+    } finally {
+      ctx.close();
+    }
+  });
 });

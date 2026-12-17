@@ -36,6 +36,7 @@ export const links = sqliteTable("links", {
   iconValue: text("icon_value"),
   accent: text("accent"),
   size: text("size").notNull().default("1x"),
+  rarity: text("rarity"),
   position: integer("position").notNull().default(0),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),

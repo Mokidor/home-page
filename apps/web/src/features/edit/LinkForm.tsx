@@ -4,6 +4,7 @@ import {
   updateLinkSchema,
   type CreateLinkInput,
   type Link,
+  type LinkRarity,
   type LinkSize,
   type UpdateLinkInput,
 } from "@beacon/shared";
@@ -15,6 +16,7 @@ import {
   useUpdateLinkMutation,
 } from "../../api/mutations";
 import { useT } from "../../copy";
+import { CARD_RARITIES } from "../cards/card-rarity";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { notifyDialogClose, notifyDialogOpen } from "./EditModeToggle";
 import { validateWithSchema } from "./form-utils";
@@ -33,6 +35,7 @@ type FieldState = {
   url: string;
   description: string;
   size: LinkSize;
+  rarity: LinkRarity | "";
 };
 
 /**
@@ -53,6 +56,7 @@ export function LinkForm({
     url: link?.url ?? "",
     description: link?.description ?? "",
     size: link?.size ?? "1x",
+    rarity: link?.rarity ?? "",
   }));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState<string | null>(null);
@@ -75,6 +79,9 @@ export function LinkForm({
     e.preventDefault();
     setServerError(null);
 
+    const nextRarity: LinkRarity | null =
+      fields.rarity === "" ? null : fields.rarity;
+
     if (isEdit) {
       const body: UpdateLinkInput = {};
       if (fields.title !== link.title) body.title = fields.title;
@@ -82,6 +89,7 @@ export function LinkForm({
       const nextDesc = fields.description === "" ? null : fields.description;
       if (nextDesc !== link.description) body.description = nextDesc;
       if (fields.size !== link.size) body.size = fields.size;
+      if (nextRarity !== (link.rarity ?? null)) body.rarity = nextRarity;
 
       const result = validateWithSchema(updateLinkSchema, body);
       if (!result.ok) {
@@ -105,6 +113,7 @@ export function LinkForm({
       url: fields.url,
       description: fields.description === "" ? null : fields.description,
       size: fields.size,
+      ...(nextRarity !== null ? { rarity: nextRarity } : {}),
     };
     const result = validateWithSchema(createLinkSchema, input);
     if (!result.ok) {
@@ -196,6 +205,47 @@ export function LinkForm({
         {fieldErrors.size ? (
           <p className="hp-field-error" role="alert" data-field="size">
             {fieldErrors.size}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="hp-field">
+        <label htmlFor="link-rarity">{t("form.rarity")}</label>
+        <div
+          id="link-rarity"
+          className="hp-rarity-picker"
+          role="group"
+          aria-label={t("form.rarity")}
+        >
+          <button
+            type="button"
+            className="hp-rarity-option"
+            data-rarity="auto"
+            data-active={fields.rarity === "" ? "true" : undefined}
+            aria-pressed={fields.rarity === ""}
+            disabled={busy}
+            onClick={() => setFields((f) => ({ ...f, rarity: "" }))}
+          >
+            {t("form.rarityAuto")}
+          </button>
+          {CARD_RARITIES.map((tier) => (
+            <button
+              key={tier}
+              type="button"
+              className="hp-rarity-option"
+              data-rarity={tier}
+              data-active={fields.rarity === tier ? "true" : undefined}
+              aria-pressed={fields.rarity === tier}
+              disabled={busy}
+              onClick={() => setFields((f) => ({ ...f, rarity: tier }))}
+            >
+              {t(`form.rarity.${tier}`)}
+            </button>
+          ))}
+        </div>
+        {fieldErrors.rarity ? (
+          <p className="hp-field-error" role="alert" data-field="rarity">
+            {fieldErrors.rarity}
           </p>
         ) : null}
       </div>

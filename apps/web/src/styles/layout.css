@@ -1033,12 +1033,12 @@ html[data-edit-mode="true"] .hp-drag-handle {
 }
 .hp-foot button { height: 34px; justify-content: center; gap: 9px; }
 .hp-foot button:hover { color: var(--hp-text); }
-.hp-foot button:not(.hp-command) { width: 32px; }
+.hp-foot button:not(.hp-command):not(.hp-card-size-trigger):not(.hp-card-size-chip):not(.hp-card-size-reset) { width: 32px; }
 .hp-scenes { margin-right: auto; }
 .hp-scenes span { margin: 0 10px; }
 .hp-focus { border-radius: 10px !important; }
 .hp-focus:hover, .hp-scenes button:hover { background: var(--hp-control-bg-hover); border-radius: 8px; }
-.hp-home[data-focus="true"] :is(.hp-masthead, .hp-page-body, .hp-search-region, .hp-scenes, .hp-command) {
+.hp-home[data-focus="true"] :is(.hp-masthead, .hp-page-body, .hp-search-region, .hp-scenes, .hp-card-size-wrap, .hp-command) {
   display: none;
 }
 .hp-home[data-focus="true"] .hp-foot { justify-content: end; }
