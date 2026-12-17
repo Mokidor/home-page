@@ -83,6 +83,13 @@ export const en: Record<CopyKey, string> = {
   "form.title": "Title",
   "form.description": "Description",
   "form.size": "Size",
+  "form.rarity": "Border effect",
+  "form.rarityAuto": "Random",
+  "form.rarity.N": "Frost",
+  "form.rarity.R": "Sapphire",
+  "form.rarity.SR": "Amethyst",
+  "form.rarity.SSR": "Gold",
+  "form.rarity.UR": "Prism",
   "form.saveLink": "Save link",
   "form.addLink": "Add link",
 
@@ -104,6 +111,7 @@ export const en: Record<CopyKey, string> = {
   "settings.close": "Close settings",
   "settings.themePreset": "Theme preset",
   "settings.colorScheme": "Color scheme",
+  "settings.cardSize": "Card size",
   "settings.language": "Language",
   "settings.scheme.auto": "Auto",
   "settings.scheme.dark": "Dark",
@@ -139,6 +147,13 @@ export const en: Record<CopyKey, string> = {
 
   // Cards
   "card.edit": "Edit {title}",
+  "card.openLink": "Open link",
+  "cardSize.label": "Card size",
+  "cardSize.compact": "Compact",
+  "cardSize.standard": "Standard",
+  "cardSize.large": "Large",
+  "cardSize.xl": "XL",
+  "cardSize.reset": "Reset",
 
   // Tabs
   "tabs.ariaLabel": "Pages",

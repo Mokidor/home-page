@@ -66,6 +66,9 @@ export const slugSchema = z
 export const linkSizeSchema = z.enum(["1x", "2x"]);
 export type LinkSize = z.infer<typeof linkSizeSchema>;
 
+export const linkRaritySchema = z.enum(["N", "R", "SR", "SSR", "UR"]);
+export type LinkRarity = z.infer<typeof linkRaritySchema>;
+
 export const linkIconTypeSchema = z.enum(["favicon", "lucide", "custom"]);
 export type LinkIconType = z.infer<typeof linkIconTypeSchema>;
 

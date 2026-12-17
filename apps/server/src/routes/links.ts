@@ -49,6 +49,7 @@ function rowToLink(row: typeof links.$inferSelect): Link {
     iconValue: row.iconValue,
     accent: row.accent,
     size: row.size,
+    rarity: row.rarity,
     position: row.position,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -150,6 +151,7 @@ export function linksRoutes(deps: AppDeps): Hono<AppEnv> {
         iconValue: input.iconValue === undefined ? null : input.iconValue,
         accent: input.accent === undefined ? null : input.accent,
         size: input.size ?? "1x",
+        rarity: input.rarity === undefined ? null : input.rarity,
         position,
         createdAt: ts,
         updatedAt: ts,
@@ -231,6 +233,7 @@ export function linksRoutes(deps: AppDeps): Hono<AppEnv> {
     if (input.iconValue !== undefined) patch.iconValue = input.iconValue;
     if (input.accent !== undefined) patch.accent = input.accent;
     if (input.size !== undefined) patch.size = input.size;
+    if (input.rarity !== undefined) patch.rarity = input.rarity;
 
     await deps.db.batch([
       deps.db.update(links).set(patch).where(eq(links.id, id)),

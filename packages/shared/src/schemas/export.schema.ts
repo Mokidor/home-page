@@ -3,6 +3,7 @@ import {
   httpUrlSchema,
   idSchema,
   linkIconTypeSchema,
+  linkRaritySchema,
   linkSizeSchema,
   lucideIconNameSchema,
   positionSchema,
@@ -67,6 +68,7 @@ export const exportLinkSchema = z.object({
   iconValue: z.string().nullable(),
   accent: z.string().nullable(),
   size: linkSizeSchema,
+  rarity: linkRaritySchema.nullable().optional(),
   position: positionSchema,
 });
 

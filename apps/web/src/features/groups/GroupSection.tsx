@@ -101,6 +101,7 @@ function GroupBody({
           key={link.id}
           link={link}
           ordinal={index + 1}
+          groupName={group.name}
           staggerIndex={staggerIndex ?? undefined}
           editMode={editMode}
           onEdit={

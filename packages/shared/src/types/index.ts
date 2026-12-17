@@ -35,13 +35,14 @@ import type {
 import type {
   ColorScheme,
   LinkIconType,
+  LinkRarity,
   LinkSize,
   ReorderKind,
   SuggestKind,
   ThemePresetId,
 } from "../schemas/common";
 
-export type { ColorScheme, LinkIconType, LinkSize, ReorderKind, SuggestKind, ThemePresetId };
+export type { ColorScheme, LinkIconType, LinkRarity, LinkSize, ReorderKind, SuggestKind, ThemePresetId };
 export type { ErrorCode, ApiError } from "../errors";
 export type { GuestSettingsKey, SettingsKey } from "../schemas/settings.schema";
 

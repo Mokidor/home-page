@@ -67,6 +67,7 @@ export type ApiLink = {
   iconValue: string | null;
   accent: string | null;
   size: string;
+  rarity?: string | null;
   position: number;
   createdAt: number;
   updatedAt: number;
@@ -130,6 +131,7 @@ function mapLink(row: typeof links.$inferSelect): ApiLink {
     iconValue: row.iconValue,
     accent: row.accent,
     size: row.size,
+    rarity: row.rarity,
     position: row.position,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

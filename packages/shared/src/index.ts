@@ -10,6 +10,7 @@ export {
   isHttpOrHttpsAbsoluteUrl,
   isValidUrlTemplate,
   linkIconTypeSchema,
+  linkRaritySchema,
   linkSizeSchema,
   lucideIconNameSchema,
   positionSchema,
@@ -42,6 +43,7 @@ export {
 export {
   createLinkSchema,
   linkIconTypeFieldSchema,
+  linkRarityFieldSchema,
   linkResponseSchema,
   linkSchema,
   linkSizeFieldSchema,

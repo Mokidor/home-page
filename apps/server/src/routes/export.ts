@@ -111,6 +111,7 @@ export function exportRoutes(deps: AppDeps): Hono<AppEnv> {
         iconValue: string | null;
         accent: string | null;
         size: string;
+        rarity: string | null;
         position: number;
       }>;
       engines?: Array<{
@@ -151,6 +152,7 @@ export function exportRoutes(deps: AppDeps): Hono<AppEnv> {
         iconValue: row.iconValue,
         accent: row.accent,
         size: row.size,
+        rarity: row.rarity,
         position: row.position,
       })),
     };
