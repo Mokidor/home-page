@@ -37,6 +37,8 @@ export interface AppDeps {
   db: DrizzleDB;
   authPepper: string;
   caiyunToken?: string;
+  qweatherKey?: string;
+  qweatherHost?: string;
   openWeatherKey?: string;
   /** Injectable clock; defaults to Date.now for production. */
   now?: () => number;

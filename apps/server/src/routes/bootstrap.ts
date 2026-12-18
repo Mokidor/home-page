@@ -30,10 +30,9 @@ import { excludeTmpImportTree } from "../lib/tmp-import";
 import { isInitialized } from "./auth";
 
 /** Server-only settings keys never exposed in bootstrap (admin or guest). */
-const HIDDEN_SETTINGS_KEYS: ReadonlySet<string> = new Set([
-  SERVER_SETTINGS_KEYS.ADMIN_PASSWORD_HASH,
-  SERVER_SETTINGS_KEYS.ADMIN_PASSWORD_SALT,
-]);
+const HIDDEN_SETTINGS_KEYS: ReadonlySet<string> = new Set(
+  Object.values(SERVER_SETTINGS_KEYS),
+);
 
 export type ApiPage = {
   id: number;

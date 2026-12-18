@@ -21,6 +21,8 @@ export interface Env {
   DB: CloudflareD1Database;
   AUTH_PEPPER: string;
   CAIYUN_WEATHER_TOKEN?: string;
+  QWEATHER_API_KEY?: string;
+  QWEATHER_API_HOST?: string;
   OPENWEATHER_API_KEY?: string;
 }
 
@@ -76,6 +78,8 @@ export default {
       db,
       authPepper: env.AUTH_PEPPER,
       caiyunToken: env.CAIYUN_WEATHER_TOKEN,
+      qweatherKey: env.QWEATHER_API_KEY,
+      qweatherHost: env.QWEATHER_API_HOST,
       openWeatherKey: env.OPENWEATHER_API_KEY,
       cookieSecure: true,
       trustForwarded: true,

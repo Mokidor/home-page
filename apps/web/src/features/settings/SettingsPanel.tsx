@@ -42,6 +42,7 @@ import { focusFirstInteractive, trapTabKey } from "./focus-trap";
 import "./settings-panel.css";
 import { DataSection } from "./DataSection";
 import { WallpaperSection } from "./WallpaperSection";
+import { WeatherSettingsSection } from "./WeatherSettingsSection";
 import { CssSection } from "../theme/CssSection";
 import { CardSizeSettingsSection } from "../cards/CardSizeControl";
 
@@ -438,6 +439,9 @@ export function SettingsPanel({
 
           {/* --- Wallpaper --- */}
           <WallpaperSection wallpaper={settings?.wallpaper as WallpaperConfig | null | undefined} />
+
+          {/* --- Weather API --- */}
+          <WeatherSettingsSection />
 
           {/* --- Custom CSS --- */}
           <CssSection />

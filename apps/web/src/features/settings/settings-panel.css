@@ -853,6 +853,55 @@
 }
 
 /* -------------------------------------------------------------------------- */
+/* Weather API configuration section                                           */
+/* -------------------------------------------------------------------------- */
+
+.bs-weather-card {
+  gap: 10px;
+}
+
+.bs-weather-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bs-weather-card-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #f2f4f8;
+}
+
+.bs-weather-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #ffffff 8%, transparent);
+  color: #a6adbb;
+}
+
+.bs-weather-badge[data-configured="true"] {
+  background: color-mix(in srgb, #3ee0c0 16%, transparent);
+  color: #7cf0d8;
+}
+
+.bs-weather-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: #7cf0d8;
+  text-decoration: none;
+}
+
+.bs-weather-link:hover {
+  text-decoration: underline;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Reduced motion                                                              */
 /* -------------------------------------------------------------------------- */
 

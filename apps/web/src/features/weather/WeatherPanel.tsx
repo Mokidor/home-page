@@ -11,9 +11,10 @@ import { useUiStore } from "../../hooks/useUiStore";
 import { WeatherIcon, type WeatherPreferences } from "./WeatherWidget";
 
 const providersInfo = {
-  "open-meteo": ["Open-Meteo", "https://open-meteo.com/"],
   caiyun: ["彩云天气", "https://www.caiyunapp.com/"],
+  qweather: ["和风天气", "https://dev.qweather.com/"],
   openweather: ["OpenWeather", "https://openweathermap.org/"],
+  "open-meteo": ["Open-Meteo", "https://open-meteo.com/"],
 } as const;
 
 export function parsePoint(text: string): WeatherPlace | null {

@@ -58,6 +58,8 @@ const app = createApp({
   db,
   authPepper,
   caiyunToken: process.env.CAIYUN_WEATHER_TOKEN,
+  qweatherKey: process.env.QWEATHER_API_KEY,
+  qweatherHost: process.env.QWEATHER_API_HOST,
   openWeatherKey: process.env.OPENWEATHER_API_KEY,
   cookieSecure,
   trustForwarded,
