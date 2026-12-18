@@ -28,6 +28,7 @@ import {
 import { deriveFaviconSources } from "../../lib/favicon";
 import { LUCIDE_STROKE_WIDTH } from "../../lib/lucide";
 import { useT } from "../../copy";
+import { isShowcaseEnabled } from "../../hooks/useShowcaseEnabled";
 import { HP_CLASS } from "../../theme/contract";
 import { RARITY_ACCENT, resolveCardRarity } from "./card-rarity";
 import {
@@ -257,7 +258,7 @@ export function LinkCard({
 
   function triggerShowcase(event: ReactPointerEvent<HTMLAnchorElement>) {
     if (editMode || event.pointerType === "touch") return;
-    if (!canShowcaseInViewport()) return;
+    if (!isShowcaseEnabled() || !canShowcaseInViewport()) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     useCardShowcaseStore.getState().scheduleOpen(
@@ -323,10 +324,16 @@ export function LinkCard({
             ? undefined
             : (event) => {
                 const nextTilt = tilt(event);
+                const state = useCardShowcaseStore.getState();
                 if (nextTilt) {
-                  useCardShowcaseStore
-                    .getState()
-                    .recordSlotPointer(link.id, event.clientX, event.clientY, nextTilt);
+                  state.recordSlotPointer(link.id, event.clientX, event.clientY, nextTilt);
+                }
+                if (
+                  !state.pointerInShowcase &&
+                  (!state.entry ||
+                    (state.entry.link.id !== link.id && state.entry.phase !== "entering"))
+                ) {
+                  triggerShowcase(event);
                 }
               }
         }

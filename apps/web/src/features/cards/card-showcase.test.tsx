@@ -14,6 +14,10 @@ import {
   parseCardScale,
   useCardScaleStore,
 } from "../../hooks/useCardScale";
+import {
+  SHOWCASE_ENABLED_STORAGE_KEY,
+  useShowcaseEnabledStore,
+} from "../../hooks/useShowcaseEnabled";
 import { useUiStore } from "../../hooks/useUiStore";
 import {
   CARD_RARITIES,
@@ -26,13 +30,15 @@ import {
   EXIT_DURATION_MS,
   HOVER_INTENT_MS,
   LEAVE_SHOWCASE_GRACE_MS,
+  LEAVE_SLOT_GRACE_MS,
+  SWITCH_INTENT_MS,
   computeFlightVars,
   computeShowcaseTargetRect,
   isMovingTowardRect,
   useCardShowcaseStore,
 } from "./card-showcase-store";
 import { CardShowcase } from "./CardShowcase";
-import { CardSizeControl } from "./CardSizeControl";
+import { CardShowcaseToggle, CardSizeControl } from "./CardSizeControl";
 import { LinkCard } from "./LinkCard";
 
 const githubLink: Link = {
@@ -145,6 +151,7 @@ describe("360-flip card showcase & card size interactions", () => {
     document.documentElement.style.removeProperty("--hp-card-scale");
     useUiStore.setState({ editMode: false });
     useCardScaleStore.setState({ cardScale: 1 });
+    useShowcaseEnabledStore.setState({ enabled: true });
     useCardShowcaseStore.getState().dismissImmediate();
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -170,6 +177,7 @@ describe("360-flip card showcase & card size interactions", () => {
     });
     useUiStore.setState({ editMode: false });
     useCardScaleStore.setState({ cardScale: 1 });
+    useShowcaseEnabledStore.setState({ enabled: true });
     client.clear();
     host.remove();
     vi.useRealTimers();
@@ -272,6 +280,7 @@ describe("360-flip card showcase & card size interactions", () => {
           pointerType: "mouse",
         }),
       );
+      vi.advanceTimersByTime(20);
     });
     expect(
       parseFloat(showcase.style.getPropertyValue("--hp-card-mx")),
@@ -442,6 +451,197 @@ describe("360-flip card showcase & card size interactions", () => {
     expect(document.body.querySelector(".hp-showcase-card")).toBeNull();
 
     // Once pointer leaves and re-enters, showcase works again.
+    await act(async () => {
+      card.dispatchEvent(
+        new PointerEvent("pointerout", {
+          bubbles: true,
+          clientX: 20,
+          clientY: 20,
+          pointerType: "mouse",
+        }),
+      );
+      card.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 160,
+          clientY: 600,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(HOVER_INTENT_MS);
+    });
+    expect(document.body.querySelector(".hp-showcase-card")).toBeTruthy();
+  });
+
+  it("automatically showcases Card 2 when pointer moves from Card 1 or Showcase 1 to Card 2", async () => {
+    await render(
+      <>
+        <LinkCard link={githubLink} ordinal={0} groupName="Cloud" />
+        <LinkCard link={customRareLink} ordinal={1} groupName="Cloud" />
+        <CardShowcase />
+      </>,
+    );
+    const cards = Array.from(host.querySelectorAll<HTMLAnchorElement>("a.hp-card"));
+    const card1 = cards[0]!;
+    const card2 = cards[1]!;
+    vi.spyOn(card1, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(120, 560, 120, 132),
+    );
+    vi.spyOn(card2, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(260, 560, 120, 132),
+    );
+
+    // 1. Open Card 1 showcase.
+    await act(async () => {
+      card1.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 160,
+          clientY: 600,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(HOVER_INTENT_MS + ENTER_DURATION_MS);
+    });
+    expect(
+      document.body.querySelector<HTMLAnchorElement>(".hp-showcase-card")
+        ?.dataset.linkId,
+    ).toBe(String(githubLink.id));
+
+    // 2. Leave Card 1 away from center (short grace) and enter Card 2 after a
+    // realistic gap where Card 1's close timer fires before Card 2's open timer.
+    await act(async () => {
+      card1.dispatchEvent(
+        new PointerEvent("pointerout", {
+          bubbles: true,
+          clientX: 100,
+          clientY: 690,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(LEAVE_SLOT_GRACE_MS - 40);
+      card2.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 300,
+          clientY: 620,
+          pointerType: "mouse",
+        }),
+      );
+      // Advance past Card 1's close trigger and Card 2's open delay.
+      vi.advanceTimersByTime(SWITCH_INTENT_MS + HOVER_INTENT_MS + 20);
+    });
+    const showcase2 = document.body.querySelector<HTMLAnchorElement>(
+      ".hp-showcase-card",
+    );
+    expect(showcase2).toBeTruthy();
+    expect(showcase2!.dataset.linkId).toBe(String(customRareLink.id));
+    expect(card2.dataset.showcased).toBe("true");
+    expect(card1.dataset.showcased).toBeUndefined();
+
+    // 3. Move pointer onto Showcase 2, then leave directly back onto Card 1.
+    await act(async () => {
+      vi.advanceTimersByTime(ENTER_DURATION_MS);
+      showcase2!.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 640,
+          clientY: 400,
+          pointerType: "mouse",
+        }),
+      );
+      showcase2!.dispatchEvent(
+        new PointerEvent("pointerout", {
+          bubbles: true,
+          clientX: 180,
+          clientY: 620,
+          pointerType: "mouse",
+        }),
+      );
+      card1.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 180,
+          clientY: 620,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(SWITCH_INTENT_MS + HOVER_INTENT_MS + 20);
+    });
+    const showcase1Again = document.body.querySelector<HTMLAnchorElement>(
+      ".hp-showcase-card",
+    );
+    expect(showcase1Again).toBeTruthy();
+    expect(showcase1Again!.dataset.linkId).toBe(String(githubLink.id));
+  });
+
+  it("toggles hover showcase on/off via CardShowcaseToggle and dismisses active showcase when disabled", async () => {
+    await render(
+      <>
+        <LinkCard link={githubLink} ordinal={0} groupName="Cloud" />
+        <CardShowcase />
+        <CardShowcaseToggle />
+      </>,
+    );
+    const card = host.querySelector<HTMLAnchorElement>("a.hp-card")!;
+    const toggle = host.querySelector<HTMLButtonElement>(".hp-showcase-toggle")!;
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(120, 560, 120, 132),
+    );
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    // Hover opens showcase while enabled.
+    await act(async () => {
+      card.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 160,
+          clientY: 600,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(HOVER_INTENT_MS);
+    });
+    expect(document.body.querySelector(".hp-showcase-card")).toBeTruthy();
+
+    // Turning toggle OFF immediately dismisses the showcase and persists "0".
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(window.localStorage.getItem(SHOWCASE_ENABLED_STORAGE_KEY)).toBe("0");
+    expect(document.body.querySelector(".hp-showcase-card")).toBeNull();
+
+    // Hovering again while disabled does not launch the showcase.
+    await act(async () => {
+      card.dispatchEvent(
+        new PointerEvent("pointerout", {
+          bubbles: true,
+          clientX: 20,
+          clientY: 20,
+          pointerType: "mouse",
+        }),
+      );
+      card.dispatchEvent(
+        new PointerEvent("pointerover", {
+          bubbles: true,
+          clientX: 160,
+          clientY: 600,
+          pointerType: "mouse",
+        }),
+      );
+      vi.advanceTimersByTime(HOVER_INTENT_MS + 100);
+    });
+    expect(document.body.querySelector(".hp-showcase-card")).toBeNull();
+
+    // Turning toggle ON restores hover showcase launch.
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(window.localStorage.getItem(SHOWCASE_ENABLED_STORAGE_KEY)).toBe("1");
+
     await act(async () => {
       card.dispatchEvent(
         new PointerEvent("pointerout", {

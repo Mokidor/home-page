@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { RotateCcw, SlidersHorizontal } from "lucide-react";
+import { RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
 
 import { useT } from "../../copy";
 import {
@@ -10,7 +10,35 @@ import {
   DEFAULT_CARD_SCALE,
   useCardScaleController,
 } from "../../hooks/useCardScale";
+import { useShowcaseEnabledController } from "../../hooks/useShowcaseEnabled";
 import { LUCIDE_STROKE_WIDTH } from "../../lib/lucide";
+
+/**
+ * Compact footer switch to enable or disable the 360-degree hover flip showcase.
+ */
+export function CardShowcaseToggle() {
+  const t = useT();
+  const { enabled, toggle } = useShowcaseEnabledController();
+
+  return (
+    <button
+      type="button"
+      className="hp-showcase-toggle"
+      role="switch"
+      aria-checked={enabled}
+      aria-label={t("cardShowcase.toggle")}
+      title={t("cardShowcase.toggle")}
+      data-active={enabled ? "true" : "false"}
+      onClick={toggle}
+    >
+      <Sparkles size={16} strokeWidth={LUCIDE_STROKE_WIDTH} aria-hidden="true" />
+      <span>{t("cardShowcase.toggle")}</span>
+      <span className="hp-showcase-toggle-state">
+        {t(enabled ? "cardShowcase.on" : "cardShowcase.off")}
+      </span>
+    </button>
+  );
+}
 
 /**
  * Compact footer trigger + floating glass popover for live card size adjustment.
@@ -122,7 +150,9 @@ export function CardSizeControl() {
 export function CardSizeSettingsSection() {
   const t = useT();
   const sliderId = useId();
+  const switchLabelId = useId();
   const { scale, percent, setScale, resetScale } = useCardScaleController();
+  const { enabled, toggle } = useShowcaseEnabledController();
 
   return (
     <section className="bs-settings-section" data-section="card_size">
@@ -166,6 +196,19 @@ export function CardSizeSettingsSection() {
             {t("cardSize.reset")}
           </button>
         ) : null}
+      </div>
+      <div className="bs-settings-toggle">
+        <span className="bs-settings-toggle-label" id={switchLabelId}>
+          {t("settings.cardShowcase")}
+        </span>
+        <button
+          type="button"
+          className="bs-settings-switch"
+          role="switch"
+          aria-checked={enabled}
+          aria-labelledby={switchLabelId}
+          onClick={toggle}
+        />
       </div>
     </section>
   );

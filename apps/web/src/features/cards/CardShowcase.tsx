@@ -43,23 +43,49 @@ export function CardShowcase() {
     [entry?.link.url],
   );
 
-  // Direct DOM tilt updates (no React re-render per pointermove).
+  // Direct DOM tilt updates coalesced into one write per animation frame.
   useEffect(() => {
-    return subscribeShowcaseTilt((tilt: ShowcaseTilt | null) => {
+    let rafId: number | null = null;
+    let pendingTilt: ShowcaseTilt | null = null;
+
+    const flush = () => {
+      rafId = null;
       const el = cardRef.current;
       if (!el) return;
-      if (!tilt) {
+      if (!pendingTilt) {
+        delete el.dataset.tilting;
         el.style.removeProperty("--hp-card-mx");
         el.style.removeProperty("--hp-card-my");
         el.style.removeProperty("--hp-showcase-rx");
         el.style.removeProperty("--hp-showcase-ry");
         return;
       }
-      el.style.setProperty("--hp-card-mx", `${tilt.mx.toFixed(1)}%`);
-      el.style.setProperty("--hp-card-my", `${tilt.my.toFixed(1)}%`);
-      el.style.setProperty("--hp-showcase-rx", `${tilt.rx.toFixed(2)}deg`);
-      el.style.setProperty("--hp-showcase-ry", `${tilt.ry.toFixed(2)}deg`);
+      el.dataset.tilting = "true";
+      el.style.setProperty("--hp-card-mx", `${pendingTilt.mx.toFixed(1)}%`);
+      el.style.setProperty("--hp-card-my", `${pendingTilt.my.toFixed(1)}%`);
+      el.style.setProperty("--hp-showcase-rx", `${pendingTilt.rx.toFixed(2)}deg`);
+      el.style.setProperty("--hp-showcase-ry", `${pendingTilt.ry.toFixed(2)}deg`);
+    };
+
+    const unsub = subscribeShowcaseTilt((tilt: ShowcaseTilt | null) => {
+      pendingTilt = tilt;
+      if (tilt === null) {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        flush();
+        return;
+      }
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flush);
+      }
     });
+
+    return () => {
+      unsub();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   // Global dismissal listeners (Escape, scroll, wheel, resize, blur, outside click).
@@ -157,8 +183,8 @@ export function CardShowcase() {
     useCardShowcaseStore.getState().pointerMoveShowcase({
       mx: 100 * x,
       my: 100 * y,
-      rx: 15 * (0.5 - y),
-      ry: 18 * (x - 0.5),
+      rx: 12 * (0.5 - y),
+      ry: 15 * (x - 0.5),
     });
   }
 
@@ -216,13 +242,20 @@ export function CardShowcase() {
                 fill="none"
                 aria-hidden="true"
               >
+                <defs>
+                  <radialGradient id="hp-crest-glow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor="currentColor" stopOpacity="0.34" />
+                    <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+                <circle cx="60" cy="60" r="52" fill="url(#hp-crest-glow)" />
                 <circle cx="60" cy="60" r="46" stroke="currentColor" strokeWidth="0.9" opacity="0.45" />
                 <circle cx="60" cy="60" r="34" stroke="currentColor" strokeWidth="0.8" strokeDasharray="3 5" opacity="0.6" />
                 <circle cx="60" cy="60" r="20" stroke="currentColor" strokeWidth="1" opacity="0.7" />
                 <path
                   d="M60 12 L65 55 L108 60 L65 65 L60 108 L55 65 L12 60 L55 55 Z"
                   fill="currentColor"
-                  opacity="0.85"
+                  opacity="0.88"
                 />
                 <circle cx="60" cy="60" r="5" fill="currentColor" />
               </svg>

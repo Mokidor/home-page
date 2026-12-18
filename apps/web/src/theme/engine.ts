@@ -4,7 +4,7 @@
  * Requirements: 24.1–24.5, 25.6
  */
 
-import { HP_SCHEME_ATTR, HP_STYLE_NODE_IDS } from "./contract";
+import { HP_PRESET_ATTR, HP_SCHEME_ATTR, HP_STYLE_NODE_IDS } from "./contract";
 import { registry } from "./presets/registry";
 import type { ColorVariant } from "./tokens";
 import type { ThemeEngineState, ThemePresetId } from "./types";
@@ -116,6 +116,7 @@ export function applyThemeState(
   if (!prev || prev.presetId !== next.presetId) {
     const preset = registry.get(next.presetId);
     setNodeText(doc, NODE_IDS.preset, preset.css);
+    doc.documentElement?.setAttribute(HP_PRESET_ATTR, next.presetId);
   }
 
   if (!prev || prev.customCss !== next.customCss) {

@@ -154,6 +154,10 @@ export const en: Record<CopyKey, string> = {
   "cardSize.large": "Large",
   "cardSize.xl": "XL",
   "cardSize.reset": "Reset",
+  "cardShowcase.toggle": "Hover flip",
+  "cardShowcase.on": "On",
+  "cardShowcase.off": "Off",
+  "settings.cardShowcase": "360-degree hover card showcase",
 
   // Tabs
   "tabs.ariaLabel": "Pages",

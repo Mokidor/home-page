@@ -46,12 +46,12 @@ export interface FlightVars {
 }
 
 export const HOVER_INTENT_MS = 140;
-export const SWITCH_INTENT_MS = 170;
+export const SWITCH_INTENT_MS = 110;
 export const ENTER_DURATION_MS = 600;
 export const EXIT_DURATION_MS = 300;
 export const CORRIDOR_GRACE_MS = 450;
-export const LEAVE_SLOT_GRACE_MS = 150;
-export const LEAVE_SHOWCASE_GRACE_MS = 120;
+export const LEAVE_SLOT_GRACE_MS = 160;
+export const LEAVE_SHOWCASE_GRACE_MS = 130;
 export const MIN_SHOWCASE_VIEWPORT_WIDTH = 520;
 
 /** Target centered showcase dimensions matching CSS .hp-showcase-card sizing. */
@@ -199,6 +199,8 @@ interface CardShowcaseState {
 let launchSeq = 0;
 let openTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingOpenLinkId: number | null = null;
+let pendingOpenPayload: ShowcasePayload | null = null;
+let hoveredSlot: ShowcasePayload | null = null;
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let exitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -211,6 +213,7 @@ function clearOpenTimer() {
     openTimer = null;
   }
   pendingOpenLinkId = null;
+  pendingOpenPayload = null;
 }
 
 function clearCloseTimer() {
@@ -291,6 +294,7 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
 
     scheduleOpen(payload, pointer) {
       if (pointer) lastPointer = pointer;
+      hoveredSlot = payload;
       if (dismissedLinkId === payload.link.id) return;
       const { entry, pointerInShowcase } = get();
 
@@ -303,22 +307,37 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
         return;
       }
 
-      if (pointerInShowcase) return;
+      // A real pointer event on a different card underneath the z-60 showcase
+      // proves the cursor has already left the enlarged card (even if a browser
+      // missed pointerleave on the showcase or it was set synthetically).
+      if (pointerInShowcase) {
+        set({ pointerInShowcase: false, inCorridor: false });
+      }
 
-      // Avoid restarting the timer if already queued for this same card.
+      // Avoid restarting the timer if already queued for this same card, but
+      // refresh the payload so measurements stay up to date.
       if (pendingOpenLinkId === payload.link.id && openTimer !== null) {
+        pendingOpenPayload = payload;
         return;
       }
 
       clearOpenTimer();
       pendingOpenLinkId = payload.link.id;
+      pendingOpenPayload = payload;
       const delay =
         entry && entry.phase !== "closing" ? SWITCH_INTENT_MS : HOVER_INTENT_MS;
       openTimer = setTimeout(() => {
+        const nextPayload = pendingOpenPayload ?? payload;
         openTimer = null;
         pendingOpenLinkId = null;
-        if (get().pointerInShowcase || dismissedLinkId === payload.link.id) return;
-        openNow(payload);
+        pendingOpenPayload = null;
+        if (
+          get().pointerInShowcase ||
+          dismissedLinkId === nextPayload.link.id
+        ) {
+          return;
+        }
+        openNow(nextPayload);
       }, delay);
     },
 
@@ -337,6 +356,9 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
     },
 
     pointerLeaveSlot(linkId, clientX, clientY) {
+      if (hoveredSlot?.link.id === linkId) {
+        hoveredSlot = null;
+      }
       if (dismissedLinkId === linkId) {
         dismissedLinkId = null;
       }
@@ -411,6 +433,13 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
       const { entry } = get();
       set({ pointerInShowcase: false, inCorridor: false });
       emitTilt(null);
+      if (
+        hoveredSlot &&
+        (!entry || hoveredSlot.link.id !== entry.link.id) &&
+        dismissedLinkId !== hoveredSlot.link.id
+      ) {
+        get().scheduleOpen(hoveredSlot);
+      }
       if (!entry || entry.phase === "closing") return;
       scheduleClose(LEAVE_SHOWCASE_GRACE_MS);
     },
@@ -441,12 +470,16 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
     },
 
     beginClose() {
-      clearOpenTimer();
       clearCloseTimer();
       clearSettleTimer();
       emitTilt(null);
       const { entry } = get();
       if (!entry || entry.phase === "closing") return;
+      // Preserve any pending open timer queued for a DIFFERENT hovered card so
+      // moving directly from Card 1 to Card 2 automatically launches Card 2.
+      if (pendingOpenLinkId === entry.link.id) {
+        clearOpenTimer();
+      }
       const freshOrigin = measureRect(entry.anchorEl, entry.originRect);
       const launchKey = entry.launchKey;
       set({
@@ -465,6 +498,14 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
         const cur = get().entry;
         if (cur && cur.launchKey === launchKey && cur.phase === "closing") {
           set({ entry: null, pointerInShowcase: false, inCorridor: false });
+          if (
+            hoveredSlot &&
+            hoveredSlot.link.id !== cur.link.id &&
+            hoveredSlot.link.id !== dismissedLinkId &&
+            openTimer === null
+          ) {
+            get().scheduleOpen(hoveredSlot);
+          }
         }
       }, EXIT_DURATION_MS);
     },
@@ -474,6 +515,8 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
       if (entry) {
         dismissedLinkId = entry.link.id;
       }
+      hoveredSlot = null;
+      clearOpenTimer();
       get().beginClose();
     },
 
@@ -481,6 +524,7 @@ export const useCardShowcaseStore = create<CardShowcaseState>((set, get) => {
       clearAllTimers();
       emitTilt(null);
       lastPointer = null;
+      hoveredSlot = null;
       dismissedLinkId = null;
       if (
         get().entry !== null ||

@@ -120,7 +120,16 @@ export function useWallpaperFromBootstrap() {
         applyPolarity(document, polarityForImageWallpaper(lum, dim));
       }
     }
-    if (image) void refresh();
+    if (image) {
+      void refresh();
+    } else if (chosen.mode === "beacon") {
+      const sceneFile = scene === "fjord" || scene === "sky" ? scene : "ridge";
+      void measureImageLuminance(`/scenes/${sceneFile}.webp`).then((lum) => {
+        if (!signal.aborted && lum !== null) {
+          applyPolarity(document, polarityForImageWallpaper(lum, 0.24));
+        }
+      });
+    }
     return () => {
       controller.abort();
       window.clearTimeout(timer);

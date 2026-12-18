@@ -44,6 +44,9 @@ export type HpVarName = (typeof HP_VAR)[HpVarKey];
 /** Attribute written on `document.documentElement` for scheme-scoped CSS. */
 export const HP_SCHEME_ATTR = "data-hp-scheme" as const;
 
+/** Attribute written on `document.documentElement` for active theme preset. */
+export const HP_PRESET_ATTR = "data-hp-preset" as const;
+
 /** Style node ids in cascade order: tokens < preset < user (design.md §4.7). */
 export const HP_STYLE_NODE_IDS = {
   tokens: "hp-tokens",
