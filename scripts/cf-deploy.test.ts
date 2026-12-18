@@ -18,10 +18,12 @@ import {
   parseSecretListJson,
   parseWranglerJsonc,
   preflightAuthPepper,
+  resolveDeployTarget,
   resolveDeployedHealthUrl,
   stripJsoncComments,
   validateAuthPepper,
   verifyDeployedHealth,
+  verifyOrResolveD1Target,
   withTemporarySecretsFile,
 } from "./cf-deploy.mjs";
 import {
@@ -32,6 +34,20 @@ import {
 
 const UPSTREAM_DEPLOY_BUTTON_URL =
   "https://deploy.workers.cloudflare.com/?url=https://github.com/snakejohn/home-page";
+
+const BASE_WRANGLER_CFG = {
+  name: "beacon",
+  main: "apps/server/src/worker.ts",
+  assets: { directory: "apps/web/dist", binding: "ASSETS" },
+  d1_databases: [
+    {
+      binding: "DB",
+      database_name: "beacon",
+      database_id: PLACEHOLDER_D1_ID,
+      migrations_dir: "packages/db/migrations",
+    },
+  ],
+};
 
 describe("cf-deploy helpers", () => {
   it("strips JSONC line/block comments and trailing commas without mangling URLs", () => {
@@ -71,12 +87,64 @@ describe("cf-deploy helpers", () => {
     ).toBe(false);
   });
 
-  it("parses D1 UUIDs and remote secret lists from wrangler JSON outputs", () => {
-    const listOut = `noise before\n[{"uuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","name":"beacon"}]\n`;
+  it("parses D1 UUIDs, verifies D1 name<->ID pairing, and parses remote secret lists", () => {
+    const listOut = `noise before\n[{"uuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","name":"beacon"},{"uuid":"11111111-2222-3333-4444-555555555555","name":"beacon-preview"}]\n`;
     expect(parseD1ListJson(listOut, "beacon")).toBe(
       "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
     );
     expect(parseD1ListJson(listOut, "other")).toBeNull();
+
+    // Exact match passes
+    expect(
+      verifyOrResolveD1Target({
+        databaseName: "beacon",
+        databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        d1ListStdout: listOut,
+      }),
+    ).toEqual({
+      resolvedDatabaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      needsCreate: false,
+    });
+
+    // Mismatched name vs UUID (e.g. test DB name paired with production DB UUID) fails BEFORE writes!
+    expect(() =>
+      verifyOrResolveD1Target({
+        databaseName: "beacon-test",
+        databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        d1ListStdout: listOut,
+      }),
+    ).toThrow(/belongs to remote D1 database "beacon", not configured database_name "beacon-test"/);
+
+    // Unknown UUID fails BEFORE writes!
+    expect(() =>
+      verifyOrResolveD1Target({
+        databaseName: "beacon",
+        databaseId: "99999999-9999-9999-9999-999999999999",
+        d1ListStdout: listOut,
+      }),
+    ).toThrow(/was not found in this Cloudflare account/);
+
+    // Placeholder UUID resolves by name or flags needsCreate
+    expect(
+      verifyOrResolveD1Target({
+        databaseName: "beacon-preview",
+        databaseId: PLACEHOLDER_D1_ID,
+        d1ListStdout: listOut,
+      }),
+    ).toEqual({
+      resolvedDatabaseId: "11111111-2222-3333-4444-555555555555",
+      needsCreate: false,
+    });
+    expect(
+      verifyOrResolveD1Target({
+        databaseName: "brand-new-db",
+        databaseId: PLACEHOLDER_D1_ID,
+        d1ListStdout: listOut,
+      }),
+    ).toEqual({
+      resolvedDatabaseId: null,
+      needsCreate: true,
+    });
 
     const createJsonc = `
       "database_name": "beacon",
@@ -100,43 +168,173 @@ describe("cf-deploy helpers", () => {
     expect(hasRemoteSecret("[]", "AUTH_PEPPER")).toBe(false);
   });
 
-  it("rebases Wrangler paths when emitting .wrangler/deploy.json", () => {
-    const base = {
-      name: "beacon",
-      main: "apps/server/src/worker.ts",
-      assets: { directory: "apps/web/dist", binding: "ASSETS" },
+  it("selects target sets per environment and rejects cross-wired D1, Worker, domain, or health URL configs", () => {
+    const prodEnv = {
+      CLOUDFLARE_WORKER_NAME: "beacon",
+      CLOUDFLARE_D1_NAME: "beacon",
+      CLOUDFLARE_D1_DATABASE_ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      CLOUDFLARE_CUSTOM_DOMAIN: "home.example.com",
+      CLOUDFLARE_DEPLOY_URL: "https://home.example.com",
+    };
+
+    // 1) Coherent production target passes
+    expect(resolveDeployTarget({}, prodEnv, BASE_WRANGLER_CFG)).toEqual({
+      target: "production",
+      workerName: "beacon",
+      databaseName: "beacon",
+      databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      customDomains: ["home.example.com"],
+      explicitHealthUrl: "https://home.example.com",
+    });
+
+    // 2) Preview target NEVER inherits production D1 ID, custom domain, health URL, or wrangler.jsonc routes!
+    const cfgWithProdRoutesAndDbId = {
+      ...BASE_WRANGLER_CFG,
+      routes: [{ pattern: "home.example.com", custom_domain: true }],
       d1_databases: [
         {
-          binding: "DB",
-          database_name: "beacon",
-          database_id: PLACEHOLDER_D1_ID,
-          migrations_dir: "packages/db/migrations",
+          ...BASE_WRANGLER_CFG.d1_databases[0]!,
+          database_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         },
       ],
     };
+    expect(
+      resolveDeployTarget({ target: "preview" }, prodEnv, cfgWithProdRoutesAndDbId),
+    ).toEqual({
+      target: "preview",
+      workerName: "beacon-preview",
+      databaseName: "beacon-preview",
+      databaseId: PLACEHOLDER_D1_ID,
+      customDomains: [],
+      explicitHealthUrl: "",
+    });
 
-    const resolved = buildResolvedWranglerConfig(base, {
+    // 3) Overriding --database-name while production CLOUDFLARE_D1_DATABASE_ID is set MUST fail fast!
+    expect(() =>
+      resolveDeployTarget(
+        { databaseName: "beacon-test-db" },
+        prodEnv,
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/--database-name "beacon-test-db" overrides "beacon", but D1 database_id/);
+
+    // 4) Setting CLOUDFLARE_D1_NAME != wrangler.jsonc database_name while wrangler.jsonc pins a real UUID MUST fail!
+    expect(() =>
+      resolveDeployTarget(
+        {},
+        { CLOUDFLARE_D1_NAME: "beacon-other" },
+        cfgWithProdRoutesAndDbId,
+      ),
+    ).toThrow(/CLOUDFLARE_D1_NAME="beacon-other" differs from wrangler\.jsonc/);
+
+    // 5) Overriding --worker-name without D1 override or while inheriting custom domain / health URL MUST fail!
+    expect(() =>
+      resolveDeployTarget(
+        { workerName: "beacon-test" },
+        {},
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/without specifying a dedicated D1 database/);
+
+    expect(() =>
+      resolveDeployTarget(
+        {
+          workerName: "beacon-test",
+          databaseName: "beacon-test-db",
+          databaseId: "11111111-2222-3333-4444-555555555555",
+        },
+        prodEnv,
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/while still inheriting custom domain/);
+
+    // 6) Mismatched health URL host vs custom domain or worker name MUST fail!
+    expect(() =>
+      resolveDeployTarget(
+        {},
+        {
+          ...prodEnv,
+          CLOUDFLARE_DEPLOY_URL: "https://wrong-host.example.com",
+        },
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/does not match configured custom domain/);
+
+    expect(() =>
+      resolveDeployTarget(
+        { target: "preview" },
+        {
+          ...prodEnv,
+          CLOUDFLARE_PREVIEW_DEPLOY_URL: "https://beacon.acct.workers.dev",
+        },
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/points to Worker "beacon", not target Worker "beacon-preview"/);
+
+    // 7) Preview colliding with production Worker, D1 name, D1 UUID, or custom domain MUST fail!
+    expect(() =>
+      resolveDeployTarget(
+        { target: "preview" },
+        {
+          ...prodEnv,
+          CLOUDFLARE_PREVIEW_D1_DATABASE_ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        },
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/Preview target collision: preview D1 database_id/);
+
+    expect(() =>
+      resolveDeployTarget(
+        { target: "preview" },
+        {
+          ...prodEnv,
+          CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN: "home.example.com",
+        },
+        BASE_WRANGLER_CFG,
+      ),
+    ).toThrow(/Preview target collision: preview custom domain/);
+  });
+
+  it("rebases Wrangler paths and strips inherited routes when replaceRoutes is active", () => {
+    const baseWithRoutes = {
+      ...BASE_WRANGLER_CFG,
+      routes: [{ pattern: "prod.example.com", custom_domain: true }],
+    };
+
+    const resolvedProd = buildResolvedWranglerConfig(baseWithRoutes, {
       repoRoot: "/repo",
       configDir: "/repo/.wrangler",
       workerName: "my-beacon",
       databaseName: "my-beacon-db",
       databaseId: "12345678-1234-1234-1234-1234567890ab",
       customDomains: parseCustomDomains("https://home.example.com/, nav.example.com"),
+      replaceRoutes: true,
     });
 
-    expect(resolved.name).toBe("my-beacon");
-    expect(resolved.main).toBe("../apps/server/src/worker.ts");
-    expect(resolved.assets.directory).toBe("../apps/web/dist");
-    expect(resolved.d1_databases[0]).toEqual({
+    expect(resolvedProd.name).toBe("my-beacon");
+    expect(resolvedProd.main).toBe("../apps/server/src/worker.ts");
+    expect(resolvedProd.assets.directory).toBe("../apps/web/dist");
+    expect(resolvedProd.d1_databases[0]).toEqual({
       binding: "DB",
       database_name: "my-beacon-db",
       database_id: "12345678-1234-1234-1234-1234567890ab",
       migrations_dir: "../packages/db/migrations",
     });
-    expect(resolved.routes).toEqual([
+    expect(resolvedProd.routes).toEqual([
       { pattern: "home.example.com", custom_domain: true },
       { pattern: "nav.example.com", custom_domain: true },
     ]);
+
+    const resolvedPreview = buildResolvedWranglerConfig(baseWithRoutes, {
+      repoRoot: "/repo",
+      configDir: "/repo/.wrangler",
+      workerName: "beacon-preview",
+      databaseName: "beacon-preview",
+      databaseId: PLACEHOLDER_D1_ID,
+      customDomains: [],
+      replaceRoutes: true,
+    });
+    expect(resolvedPreview.routes).toBeUndefined();
   });
 
   it("rejects missing, too-short, or example-placeholder AUTH_PEPPER values", () => {
@@ -203,7 +401,6 @@ describe("cf-deploy helpers", () => {
     });
     expect(existsSync(capturedPath)).toBe(false);
 
-    // Cleanup still runs even if the wrapped deploy command throws.
     let errPath = "";
     await expect(
       withTemporarySecretsFile(secrets, async (filePath: string) => {
@@ -362,26 +559,32 @@ describe("cf-deploy helpers", () => {
 
     expect(
       parseDeployArgs([
+        "--target",
+        "preview",
         "--apply",
         "--skip-build-if-present",
         "--create-db",
         "--sync-secrets",
         "--worker-name",
-        "beacon-prod",
+        "beacon-stage",
+        "--database-name",
+        "beacon-stage-db",
         "--health-url",
-        "https://nav.example.com",
+        "https://nav-stage.example.com",
         "--env",
-        "production",
+        "staging",
       ]),
     ).toMatchObject({
       dryRun: false,
       apply: true,
+      target: "preview",
       skipBuildIfPresent: true,
       createDb: true,
       syncSecrets: true,
-      workerName: "beacon-prod",
-      healthUrl: "https://nav.example.com",
-      envName: "production",
+      workerName: "beacon-stage",
+      databaseName: "beacon-stage-db",
+      healthUrl: "https://nav-stage.example.com",
+      envName: "staging",
     });
 
     expect(() => parseDeployArgs(["--dry-run", "--apply"])).toThrow(
@@ -390,7 +593,7 @@ describe("cf-deploy helpers", () => {
     expect(() => parseDeployArgs(["--bogus"])).toThrow(/Unknown option/);
   });
 
-  it("keeps Deploy-to-Cloudflare buttons pointed at upstream, workflow defaulted to dry-run, and health check mandatory", () => {
+  it("keeps Deploy-to-Cloudflare buttons pointed at upstream, workflow paired by target_env, and health check mandatory", () => {
     for (const rel of ["README.md", "docs/cloudflare-deploy.md"]) {
       const content = readFileSync(path.join(REPO_ROOT, rel), "utf8");
       const matches = [
@@ -408,7 +611,11 @@ describe("cf-deploy helpers", () => {
       path.join(REPO_ROOT, ".github", "workflows", "deploy-cloudflare.yml"),
       "utf8",
     );
+    expect(workflow).toMatch(/target_env:\s*\n(?:\s+.*\n)*?\s+default:\s*preview/);
     expect(workflow).toMatch(/dry_run:\s*\n(?:\s+.*\n)*?\s+default:\s*true/);
+    expect(workflow).not.toContain("inputs.d1_database_name");
+    expect(workflow).not.toContain("inputs.worker_name");
+    expect(workflow).toContain("CLOUDFLARE_PREVIEW_D1_DATABASE_ID");
     expect(workflow).toContain("TRIMMED_PEPPER");
     expect(workflow).toContain("--apply");
     expect(workflow).not.toContain("&& vars.CLOUDFLARE_DEPLOY_URL != ''");

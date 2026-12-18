@@ -4,18 +4,25 @@
  * Safety invariants:
  *   1. Dry-run by default: running without `--apply` only bundles the Worker and
  *      validates configuration locally — zero remote D1 or Worker mutations.
- *   2. Fail-fast secret preflight: when `--apply` is passed, `AUTH_PEPPER` is
- *      validated BEFORE any remote write (`d1 create`, `d1 migrations apply`,
- *      or `wrangler deploy`).
- *   3. Atomic code + secret publish: when `--sync-secrets` is enabled, secrets
+ *   2. Environment-paired target sets & pre-write mismatch guards:
+ *      - `--target production` and `--target preview` select `{ Worker, D1 name,
+ *        D1 UUID, custom domains, health URL }` as an isolated per-environment
+ *        tuple (`CLOUDFLARE_*` vs `CLOUDFLARE_PREVIEW_*`), so preview/test runs
+ *        never inherit production's `database_id`, custom domains, or health URL.
+ *      - Any partial override or cross-environment collision (e.g. overriding
+ *        D1 name while inheriting a fixed `database_id`, overriding Worker name
+ *        while inheriting production routes/D1/health URL, or mismatched custom
+ *        domain vs health URL host) aborts BEFORE any build or remote write.
+ *      - On `--apply`, read-only `wrangler d1 list --json` verifies that any
+ *        non-placeholder `database_id` actually belongs to `databaseName` on
+ *        Cloudflare BEFORE `d1 create`, `d1 migrations apply`, or `deploy`.
+ *   3. Fail-fast secret preflight: `AUTH_PEPPER` is validated BEFORE any remote
+ *      write (`d1 create`, `d1 migrations apply`, or `wrangler deploy`).
+ *   4. Atomic code + secret publish: when `--sync-secrets` is enabled, secrets
  *      are written to an ephemeral `0600` JSON file and uploaded TOGETHER with
- *      the Worker bundle via `wrangler deploy --secrets-file` (no separate
- *      post-deploy `wrangler secret put` step that could fail and leave a live
- *      Worker returning 500 without `AUTH_PEPPER`).
- *   4. Mandatory post-deploy `/api/health` verification on every `--apply` run,
- *      proving the live Worker, `AUTH_PEPPER` secret, and D1 `DB` binding all
- *      respond `200 {"status":"ok"}`.
- *   5. Never dirties tracked `wrangler.jsonc` (writes temporary overrides to
+ *      the Worker bundle via `wrangler deploy --secrets-file`.
+ *   5. Mandatory post-deploy `/api/health` verification on every `--apply` run.
+ *   6. Never dirties tracked `wrangler.jsonc` (writes temporary overrides to
  *      gitignored `.wrangler/deploy.json`).
  *
  * Usage:
@@ -24,16 +31,17 @@
  * Options:
  *   --dry-run                Bundle Worker and validate config locally (default)
  *   --apply                  Execute remote D1 migrations, atomic Worker+secret deploy, and /api/health check
+ *   --target <env>           Target environment set: "production" (default) or "preview" (env: CLOUDFLARE_TARGET_ENV)
  *   --skip-build             Skip `pnpm build`
  *   --skip-build-if-present  Skip `pnpm build` when apps/web/dist/index.html already exists
  *   --skip-migrations        Skip `wrangler d1 migrations apply DB --remote`
  *   --create-db              Auto-create the D1 database if no real database_id is found
  *   --sync-secrets           Bundle AUTH_PEPPER (and optional weather/origin vars) via --secrets-file
- *   --worker-name <name>     Override Worker name (or env CLOUDFLARE_WORKER_NAME)
- *   --database-name <name>   Override D1 database name (or env CLOUDFLARE_D1_NAME)
- *   --database-id <uuid>     Override D1 database ID (or env CLOUDFLARE_D1_DATABASE_ID)
- *   --custom-domain <hosts>  Comma-separated custom domain(s) (or env CLOUDFLARE_CUSTOM_DOMAIN)
- *   --health-url <url>       Explicit Worker URL or /api/health URL (or env CLOUDFLARE_DEPLOY_URL)
+ *   --worker-name <name>     Override Worker name (must pair coherently with D1/domain/health flags)
+ *   --database-name <name>   Override D1 database name (must pair coherently with --database-id)
+ *   --database-id <uuid>     Override D1 database ID
+ *   --custom-domain <hosts>  Comma-separated custom domain(s)
+ *   --health-url <url>       Explicit Worker URL or /api/health URL
  *   --env <name>             Wrangler environment name
  *   --help                   Show this message
  */
@@ -63,6 +71,10 @@ import {
 export const PLACEHOLDER_D1_ID = "00000000-0000-0000-0000-000000000000";
 export const UUID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const STRICT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const DEPLOY_TARGETS = ["production", "preview"];
 
 const MIN_AUTH_PEPPER_LENGTH = 16;
 
@@ -90,6 +102,10 @@ const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
 export function stripAnsi(raw) {
   if (typeof raw !== "string") return "";
   return raw.replace(ANSI_ESCAPE_RE, "");
+}
+
+function cleanStr(raw) {
+  return typeof raw === "string" ? raw.trim() : "";
 }
 
 /**
@@ -209,23 +225,82 @@ export function validateAuthPepper(raw, { required = false } = {}) {
 }
 
 /**
+ * Parse all valid `{ uuid, name }` entries from `wrangler d1 list --json`.
+ */
+export function parseD1DatabaseEntries(stdout) {
+  if (typeof stdout !== "string") return [];
+  const start = stdout.indexOf("[");
+  const end = stdout.lastIndexOf("]");
+  if (start === -1 || end === -1 || end < start) return [];
+  const list = JSON.parse(stdout.slice(start, end + 1));
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(
+      (entry) =>
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.name === "string" &&
+        typeof entry.uuid === "string" &&
+        !isPlaceholderDatabaseId(entry.uuid),
+    )
+    .map((entry) => ({ uuid: entry.uuid, name: entry.name }));
+}
+
+/**
  * Find an existing D1 database UUID by exact name from `wrangler d1 list --json`.
  */
 export function parseD1ListJson(stdout, targetName) {
-  const start = stdout.indexOf("[");
-  const end = stdout.lastIndexOf("]");
-  if (start === -1 || end === -1 || end < start) return null;
-  const list = JSON.parse(stdout.slice(start, end + 1));
-  if (!Array.isArray(list)) return null;
-  const match = list.find(
-    (entry) =>
-      entry &&
-      typeof entry === "object" &&
-      entry.name === targetName &&
-      typeof entry.uuid === "string" &&
-      !isPlaceholderDatabaseId(entry.uuid),
+  const match = parseD1DatabaseEntries(stdout).find(
+    (entry) => entry.name === targetName,
   );
   return match ? match.uuid : null;
+}
+
+/**
+ * Cross-check or resolve D1 `databaseId` <-> `databaseName` against read-only
+ * `wrangler d1 list --json` output BEFORE any remote D1 migration or creation.
+ */
+export function verifyOrResolveD1Target({
+  databaseName,
+  databaseId,
+  d1ListStdout,
+}) {
+  const entries = parseD1DatabaseEntries(d1ListStdout);
+
+  if (!isPlaceholderDatabaseId(databaseId)) {
+    const byId = entries.find(
+      (entry) => entry.uuid.toLowerCase() === databaseId.trim().toLowerCase(),
+    );
+    if (!byId) {
+      throw new Error(
+        `D1 target mismatch: configured database_id "${databaseId}" was not found in this Cloudflare account ` +
+          `(expected D1 database "${databaseName}"). Aborting before any remote writes.`,
+      );
+    }
+    if (byId.name !== databaseName) {
+      throw new Error(
+        `D1 target mismatch: database_id "${databaseId}" belongs to remote D1 database "${byId.name}", ` +
+          `not configured database_name "${databaseName}". Aborting before any remote writes.`,
+      );
+    }
+    return {
+      resolvedDatabaseId: byId.uuid,
+      needsCreate: false,
+    };
+  }
+
+  const byName = entries.find((entry) => entry.name === databaseName);
+  if (byName) {
+    return {
+      resolvedDatabaseId: byName.uuid,
+      needsCreate: false,
+    };
+  }
+
+  return {
+    resolvedDatabaseId: null,
+    needsCreate: true,
+  };
 }
 
 /**
@@ -276,6 +351,324 @@ export function parseCustomDomains(raw) {
     .filter(Boolean);
 }
 
+function extractConfigCustomDomains(baseConfig) {
+  if (!Array.isArray(baseConfig?.routes)) return [];
+  return baseConfig.routes
+    .map((route) => {
+      if (typeof route === "string") return route;
+      if (route && typeof route === "object" && typeof route.pattern === "string") {
+        return route.pattern;
+      }
+      return "";
+    })
+    .flatMap((pattern) => parseCustomDomains(pattern));
+}
+
+/** Normalize a base Worker URL or `/api/health` endpoint into a full `/api/health` URL. */
+export function toHealthEndpointUrl(rawUrl) {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = cleanPath.endsWith("/api/health")
+    ? cleanPath
+    : `${cleanPath}/api/health`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+function extractHostname(rawUrl) {
+  const normalized = toHealthEndpointUrl(rawUrl);
+  if (!normalized) return null;
+  return new URL(normalized).hostname.toLowerCase();
+}
+
+/**
+ * Resolve `{ target, workerName, databaseName, databaseId, customDomains,
+ * explicitHealthUrl }` as a coherent per-environment set and fail fast BEFORE
+ * any build or remote write when partial overrides or cross-environment
+ * collisions could hit the wrong D1 database, custom domain, or health URL.
+ */
+export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
+  const dbBinding = Array.isArray(baseConfig.d1_databases)
+    ? baseConfig.d1_databases.find((db) => db.binding === "DB")
+    : undefined;
+  if (!dbBinding) {
+    throw new Error("wrangler.jsonc is missing a D1 binding named DB.");
+  }
+
+  const rawTarget = cleanStr(opts?.target || vars?.CLOUDFLARE_TARGET_ENV || "production").toLowerCase();
+  if (!DEPLOY_TARGETS.includes(rawTarget)) {
+    throw new Error(
+      `Invalid deploy target "${rawTarget}"; expected one of: ${DEPLOY_TARGETS.join(", ")}.`,
+    );
+  }
+  const target = rawTarget;
+
+  const configWorkerName = cleanStr(baseConfig.name) || "beacon";
+  const configDatabaseName = cleanStr(dbBinding.database_name) || "beacon";
+  const configDatabaseId = cleanStr(dbBinding.database_id) || PLACEHOLDER_D1_ID;
+  const configCustomDomains = extractConfigCustomDomains(baseConfig);
+
+  // Baseline production target tuple (used directly in production, and used as
+  // an isolation fence in preview so preview can never collide with production).
+  const prodBaseWorkerName = cleanStr(vars.CLOUDFLARE_WORKER_NAME) || configWorkerName;
+  const prodBaseDatabaseName = cleanStr(vars.CLOUDFLARE_D1_NAME) || configDatabaseName;
+  const prodBaseDatabaseId = cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID) || configDatabaseId;
+  const prodBaseCustomDomains = cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN)
+    ? parseCustomDomains(vars.CLOUDFLARE_CUSTOM_DOMAIN)
+    : configCustomDomains;
+  const prodBaseHealthUrl = cleanStr(vars.CLOUDFLARE_DEPLOY_URL);
+
+  let workerName;
+  let baseWorkerName;
+  let databaseName;
+  let baseDatabaseName;
+  let databaseId;
+  let databaseIdSource;
+  let customDomains;
+  let customDomainSource;
+  let explicitHealthUrl;
+  let healthUrlSource;
+
+  if (target === "preview") {
+    baseWorkerName =
+      cleanStr(vars.CLOUDFLARE_PREVIEW_WORKER_NAME) || `${configWorkerName}-preview`;
+    baseDatabaseName =
+      cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) || `${configDatabaseName}-preview`;
+
+    workerName = cleanStr(opts?.workerName) || baseWorkerName;
+    databaseName = cleanStr(opts?.databaseName) || baseDatabaseName;
+
+    if (cleanStr(opts?.databaseId)) {
+      databaseId = cleanStr(opts.databaseId);
+      databaseIdSource = "--database-id";
+    } else if (cleanStr(vars.CLOUDFLARE_PREVIEW_D1_DATABASE_ID)) {
+      databaseId = cleanStr(vars.CLOUDFLARE_PREVIEW_D1_DATABASE_ID);
+      databaseIdSource = "CLOUDFLARE_PREVIEW_D1_DATABASE_ID";
+    } else {
+      databaseId = PLACEHOLDER_D1_ID;
+      databaseIdSource = "preview-default";
+    }
+
+    if (opts?.customDomain !== undefined) {
+      customDomains = parseCustomDomains(opts.customDomain);
+      customDomainSource = "--custom-domain";
+    } else if (cleanStr(vars.CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN)) {
+      customDomains = parseCustomDomains(vars.CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN);
+      customDomainSource = "CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN";
+    } else {
+      customDomains = [];
+      customDomainSource = "preview-default";
+    }
+
+    if (opts?.healthUrl !== undefined) {
+      explicitHealthUrl = cleanStr(opts.healthUrl);
+      healthUrlSource = "--health-url";
+    } else if (cleanStr(vars.CLOUDFLARE_PREVIEW_DEPLOY_URL)) {
+      explicitHealthUrl = cleanStr(vars.CLOUDFLARE_PREVIEW_DEPLOY_URL);
+      healthUrlSource = "CLOUDFLARE_PREVIEW_DEPLOY_URL";
+    } else {
+      explicitHealthUrl = "";
+      healthUrlSource = "preview-default";
+    }
+  } else {
+    baseWorkerName = prodBaseWorkerName;
+    baseDatabaseName = prodBaseDatabaseName;
+
+    workerName = cleanStr(opts?.workerName) || baseWorkerName;
+    databaseName = cleanStr(opts?.databaseName) || baseDatabaseName;
+
+    if (cleanStr(opts?.databaseId)) {
+      databaseId = cleanStr(opts.databaseId);
+      databaseIdSource = "--database-id";
+    } else if (cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID)) {
+      databaseId = cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID);
+      databaseIdSource = "CLOUDFLARE_D1_DATABASE_ID";
+    } else {
+      databaseId = configDatabaseId;
+      databaseIdSource = "wrangler.jsonc";
+    }
+
+    if (opts?.customDomain !== undefined) {
+      customDomains = parseCustomDomains(opts.customDomain);
+      customDomainSource = "--custom-domain";
+    } else if (cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN)) {
+      customDomains = parseCustomDomains(vars.CLOUDFLARE_CUSTOM_DOMAIN);
+      customDomainSource = "CLOUDFLARE_CUSTOM_DOMAIN";
+    } else {
+      customDomains = configCustomDomains;
+      customDomainSource = configCustomDomains.length > 0 ? "wrangler.jsonc" : "default";
+    }
+
+    if (opts?.healthUrl !== undefined) {
+      explicitHealthUrl = cleanStr(opts.healthUrl);
+      healthUrlSource = "--health-url";
+    } else if (cleanStr(vars.CLOUDFLARE_DEPLOY_URL)) {
+      explicitHealthUrl = cleanStr(vars.CLOUDFLARE_DEPLOY_URL);
+      healthUrlSource = "CLOUDFLARE_DEPLOY_URL";
+    } else {
+      explicitHealthUrl = "";
+      healthUrlSource = "default";
+    }
+  }
+
+  // 1) Validate UUID format when databaseId is non-placeholder.
+  if (!isPlaceholderDatabaseId(databaseId) && !STRICT_UUID_RE.test(databaseId)) {
+    throw new Error(
+      `Invalid D1 database_id "${databaseId}" (from ${databaseIdSource}): expected a 36-char UUID.`,
+    );
+  }
+
+  // 2) Guard against overriding D1 name while silently inheriting a pinned D1 UUID!
+  const cliOverrodeDbName =
+    cleanStr(opts?.databaseName) !== "" && databaseName !== baseDatabaseName;
+  if (
+    cliOverrodeDbName &&
+    !cleanStr(opts?.databaseId) &&
+    !isPlaceholderDatabaseId(databaseId)
+  ) {
+    throw new Error(
+      `Target mismatch: --database-name "${databaseName}" overrides "${baseDatabaseName}", ` +
+        `but D1 database_id "${databaseId}" is still inherited from ${databaseIdSource}. ` +
+        `Pass a matching --database-id (or use --target preview) so migrations never write to the wrong D1 database.`,
+    );
+  }
+
+  if (
+    target === "production" &&
+    !cleanStr(opts?.databaseName) &&
+    cleanStr(vars.CLOUDFLARE_D1_NAME) !== "" &&
+    cleanStr(vars.CLOUDFLARE_D1_NAME) !== configDatabaseName &&
+    !cleanStr(opts?.databaseId) &&
+    !cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID) &&
+    !isPlaceholderDatabaseId(configDatabaseId)
+  ) {
+    throw new Error(
+      `Target mismatch: CLOUDFLARE_D1_NAME="${databaseName}" differs from wrangler.jsonc database_name "${configDatabaseName}", ` +
+        `while wrangler.jsonc still pins database_id "${configDatabaseId}". Set matching CLOUDFLARE_D1_DATABASE_ID or use --target preview.`,
+    );
+  }
+
+  if (
+    target === "preview" &&
+    !cleanStr(opts?.databaseName) &&
+    cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) !== "" &&
+    !cleanStr(opts?.databaseId) &&
+    !isPlaceholderDatabaseId(databaseId) &&
+    databaseIdSource === "--database-id"
+  ) {
+    // Explicit CLI --database-id with env preview name is allowed (checked remotely on --apply).
+  }
+
+  // 3) Guard against overriding --worker-name while inheriting production D1, routes, or health URL!
+  const cliOverrodeWorkerName =
+    cleanStr(opts?.workerName) !== "" && workerName !== baseWorkerName;
+  if (cliOverrodeWorkerName) {
+    if (!cleanStr(opts?.databaseName) && !cleanStr(opts?.databaseId)) {
+      throw new Error(
+        `Target mismatch: --worker-name "${workerName}" overrides Worker "${baseWorkerName}" ` +
+          `without specifying a dedicated D1 database (--database-name / --database-id) or --target preview.`,
+      );
+    }
+    if (customDomains.length > 0 && customDomainSource !== "--custom-domain") {
+      throw new Error(
+        `Target mismatch: --worker-name "${workerName}" overrides Worker "${baseWorkerName}" ` +
+          `while still inheriting custom domain(s) [${customDomains.join(", ")}] from ${customDomainSource}. ` +
+          `Pass --custom-domain "" or use --target preview to avoid hijacking production routes.`,
+      );
+    }
+    if (explicitHealthUrl !== "" && healthUrlSource !== "--health-url") {
+      throw new Error(
+        `Target mismatch: --worker-name "${workerName}" overrides Worker "${baseWorkerName}" ` +
+          `while still inheriting health URL "${explicitHealthUrl}" from ${healthUrlSource}. ` +
+          `Pass --health-url or use --target preview.`,
+      );
+    }
+  }
+
+  // 4) Validate customDomains <-> explicitHealthUrl <-> workerName host coherence.
+  if (explicitHealthUrl !== "") {
+    const healthHost = extractHostname(explicitHealthUrl);
+    const domainSet = new Set(customDomains.map((d) => d.toLowerCase()));
+    const workerPrefix = `${workerName.toLowerCase()}.`;
+
+    if (customDomains.length > 0) {
+      const matchesCustomDomain = domainSet.has(healthHost);
+      const matchesWorkersDev =
+        healthHost.endsWith(".workers.dev") && healthHost.startsWith(workerPrefix);
+      if (!matchesCustomDomain && !matchesWorkersDev) {
+        throw new Error(
+          `Target mismatch: health URL "${explicitHealthUrl}" (host "${healthHost}") does not match ` +
+            `configured custom domain(s) [${customDomains.join(", ")}] or Worker "${workerName}".`,
+        );
+      }
+    } else if (healthHost && healthHost.endsWith(".workers.dev")) {
+      const firstLabel = healthHost.split(".")[0];
+      if (firstLabel !== workerName.toLowerCase()) {
+        throw new Error(
+          `Target mismatch: health URL "${explicitHealthUrl}" points to Worker "${firstLabel}", ` +
+            `not target Worker "${workerName}".`,
+        );
+      }
+    }
+  }
+
+  // 5) Enforce strict isolation between preview and production target sets!
+  if (target === "preview") {
+    if (workerName.toLowerCase() === prodBaseWorkerName.toLowerCase()) {
+      throw new Error(
+        `Preview target collision: preview Worker name "${workerName}" must differ from production Worker "${prodBaseWorkerName}".`,
+      );
+    }
+    if (databaseName.toLowerCase() === prodBaseDatabaseName.toLowerCase()) {
+      throw new Error(
+        `Preview target collision: preview D1 database name "${databaseName}" must differ from production D1 "${prodBaseDatabaseName}".`,
+      );
+    }
+    if (
+      !isPlaceholderDatabaseId(databaseId) &&
+      !isPlaceholderDatabaseId(prodBaseDatabaseId) &&
+      databaseId.toLowerCase() === prodBaseDatabaseId.toLowerCase()
+    ) {
+      throw new Error(
+        `Preview target collision: preview D1 database_id "${databaseId}" matches production D1 database_id!`,
+      );
+    }
+    const prodDomainSet = new Set(prodBaseCustomDomains.map((d) => d.toLowerCase()));
+    for (const domain of customDomains) {
+      if (prodDomainSet.has(domain.toLowerCase())) {
+        throw new Error(
+          `Preview target collision: preview custom domain "${domain}" overlaps production custom domain!`,
+        );
+      }
+    }
+    if (explicitHealthUrl !== "") {
+      const previewHealthHost = extractHostname(explicitHealthUrl);
+      const prodHealthHost = prodBaseHealthUrl ? extractHostname(prodBaseHealthUrl) : null;
+      if (
+        (prodHealthHost && previewHealthHost === prodHealthHost) ||
+        (previewHealthHost && prodDomainSet.has(previewHealthHost))
+      ) {
+        throw new Error(
+          `Preview target collision: preview health URL "${explicitHealthUrl}" points to production host "${previewHealthHost}"!`,
+        );
+      }
+    }
+  }
+
+  return {
+    target,
+    workerName,
+    databaseName,
+    databaseId,
+    customDomains,
+    explicitHealthUrl,
+  };
+}
+
 /**
  * Rebase a repo-root-relative path so it remains valid from `configDir`.
  */
@@ -298,6 +691,7 @@ export function buildResolvedWranglerConfig(
     databaseName,
     databaseId,
     customDomains = [],
+    replaceRoutes = false,
   } = {},
 ) {
   const next = structuredClone(baseConfig);
@@ -333,6 +727,8 @@ export function buildResolvedWranglerConfig(
       pattern,
       custom_domain: true,
     }));
+  } else if (replaceRoutes) {
+    delete next.routes;
   }
 
   return next;
@@ -399,16 +795,6 @@ export async function withTemporarySecretsFile(secrets, callback) {
 
 /**
  * Preflight AUTH_PEPPER BEFORE any remote D1 or Worker write.
- *
- * - Always validates any locally provided AUTH_PEPPER (and requires it whenever
- *   `syncSecrets` is enabled).
- * - On live deploys (`apply === true`):
- *   - Probes read-only remote Worker secret metadata (`checkRemoteWorker`) so we
- *     know whether the Worker already exists and whether `AUTH_PEPPER` is already
- *     configured remotely.
- *   - If `syncSecrets` is false and the remote Worker either does not exist yet
- *     (initial deploy) or lacks `AUTH_PEPPER`, aborts BEFORE `d1 create`,
- *     `d1 migrations apply --remote`, or `wrangler deploy`.
  */
 export async function preflightAuthPepper({
   apply,
@@ -454,21 +840,6 @@ export async function preflightAuthPepper({
   };
 }
 
-/** Normalize a base Worker URL or `/api/health` endpoint into a full `/api/health` URL. */
-export function toHealthEndpointUrl(rawUrl) {
-  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
-  if (!trimmed) return null;
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  const parsed = new URL(withScheme);
-  const cleanPath = parsed.pathname.replace(/\/+$/, "");
-  parsed.pathname = cleanPath.endsWith("/api/health")
-    ? cleanPath
-    : `${cleanPath}/api/health`;
-  parsed.search = "";
-  parsed.hash = "";
-  return parsed.toString();
-}
-
 /**
  * Determine the mandatory post-deploy `/api/health` target URL from explicit
  * flags/env, `wrangler deploy` stdout, or configured custom domains.
@@ -510,10 +881,6 @@ export function resolveDeployedHealthUrl({
 
 /**
  * Mandatory post-deploy `/api/health` probe.
- * On Cloudflare Workers (`apps/server/src/worker.ts`), `/api/health` runs AFTER
- * the fail-closed `env.AUTH_PEPPER` check and queries D1 (`settings`), so HTTP
- * 200 `{"status":"ok"}` proves Worker reachability, `AUTH_PEPPER` presence, and
- * D1 schema readiness together.
  */
 export async function verifyDeployedHealth(
   healthUrl,
@@ -581,6 +948,7 @@ export function parseDeployArgs(argv) {
   const opts = {
     dryRun: true,
     apply: false,
+    target: undefined,
     skipBuild: false,
     skipBuildIfPresent: false,
     skipMigrations: false,
@@ -601,6 +969,8 @@ export function parseDeployArgs(argv) {
       explicitDryRun = true;
     } else if (arg === "--apply") {
       explicitApply = true;
+    } else if (arg === "--target") {
+      opts.target = argv[++i];
     } else if (arg === "--skip-build") {
       opts.skipBuild = true;
     } else if (arg === "--skip-build-if-present") {
@@ -661,13 +1031,11 @@ function runCommand(
     let stderr = "";
     if (pipeOutput) {
       child.stdout?.on("data", (chunk) => {
-        const text = chunk.toString();
-        stdout += text;
+        stdout += chunk.toString();
         if (tee) process.stdout.write(chunk);
       });
       child.stderr?.on("data", (chunk) => {
-        const text = chunk.toString();
-        stderr += text;
+        stderr += chunk.toString();
         if (tee) process.stderr.write(chunk);
       });
     }
@@ -769,16 +1137,17 @@ Default mode is --dry-run (no remote D1 or Worker changes). Pass --apply to depl
 Options:
   --dry-run                Bundle Worker and check config locally (default; no remote writes)
   --apply                  Execute remote D1 migrations, atomic Worker+secret deploy, and /api/health check
+  --target <env>           Coherent target environment set: "production" (default) or "preview"
   --skip-build             Skip workspace build step
   --skip-build-if-present  Skip build when apps/web/dist/index.html already exists
   --skip-migrations        Skip remote D1 migrations
   --create-db              Auto-create D1 database when missing (requires --apply)
   --sync-secrets           Publish AUTH_PEPPER & optional secrets atomically via --secrets-file
-  --worker-name <name>     Override Worker name (env: CLOUDFLARE_WORKER_NAME)
-  --database-name <name>   Override D1 database name (env: CLOUDFLARE_D1_NAME)
-  --database-id <uuid>     Override D1 database ID (env: CLOUDFLARE_D1_DATABASE_ID)
-  --custom-domain <hosts>  Comma-separated custom domain(s) (env: CLOUDFLARE_CUSTOM_DOMAIN)
-  --health-url <url>       Explicit Worker base URL or /api/health URL (env: CLOUDFLARE_DEPLOY_URL)
+  --worker-name <name>     Override Worker name (must pair coherently with D1/domain/health flags)
+  --database-name <name>   Override D1 database name (must pair coherently with --database-id)
+  --database-id <uuid>     Override D1 database ID
+  --custom-domain <hosts>  Comma-separated custom domain(s)
+  --health-url <url>       Explicit Worker base URL or /api/health URL
   --env <name>             Wrangler environment name
   --help                   Show this help text`);
 }
@@ -803,27 +1172,37 @@ async function main() {
     ? baseConfig.d1_databases.find((db) => db.binding === "DB")
     : undefined;
 
-  if (!dbBinding) {
-    throw new Error("wrangler.jsonc is missing a D1 binding named DB.");
-  }
+  // 0a) Resolve coherent target set & reject partial/cross-environment mismatches BEFORE any build or remote call!
+  const resolvedTarget = resolveDeployTarget(opts, combinedVars, baseConfig);
+  const {
+    target,
+    workerName,
+    databaseName,
+    customDomains,
+    explicitHealthUrl,
+  } = resolvedTarget;
+  let { databaseId } = resolvedTarget;
 
-  const workerName =
-    opts.workerName || combinedVars.CLOUDFLARE_WORKER_NAME || baseConfig.name;
-  const databaseName =
-    opts.databaseName || combinedVars.CLOUDFLARE_D1_NAME || dbBinding.database_name;
-  let databaseId =
-    opts.databaseId || combinedVars.CLOUDFLARE_D1_DATABASE_ID || dbBinding.database_id;
-  const customDomains = parseCustomDomains(
-    opts.customDomain || combinedVars.CLOUDFLARE_CUSTOM_DOMAIN || "",
-  );
-  const explicitHealthUrl =
-    opts.healthUrl || combinedVars.CLOUDFLARE_DEPLOY_URL || "";
+  // Select environment-appropriate AUTH_PEPPER when preview secret is configured.
+  const effectiveVars =
+    target === "preview" && cleanStr(combinedVars.CLOUDFLARE_PREVIEW_AUTH_PEPPER)
+      ? {
+          ...combinedVars,
+          AUTH_PEPPER: combinedVars.CLOUDFLARE_PREVIEW_AUTH_PEPPER,
+        }
+      : combinedVars;
+
   const createDb =
     opts.createDb ||
     combinedVars.CLOUDFLARE_CREATE_D1 === "1" ||
     combinedVars.CLOUDFLARE_CREATE_D1 === "true";
 
-  // 0) Preflight secret validation BEFORE any build or remote D1/Worker write.
+  console.log(
+    `[cf-deploy] Target=${target} worker="${workerName}" d1="${databaseName}"` +
+      `${isPlaceholderDatabaseId(databaseId) ? "" : ` (${databaseId})`}`,
+  );
+
+  // 0b) Preflight AUTH_PEPPER BEFORE any build or remote D1/Worker write.
   if (opts.apply) {
     console.log(
       `[cf-deploy] Preflight checking AUTH_PEPPER for Worker "${workerName}"...`,
@@ -833,11 +1212,42 @@ async function main() {
     apply: opts.apply,
     syncSecrets: opts.syncSecrets,
     workerName,
-    vars: combinedVars,
+    vars: effectiveVars,
     baseConfig,
     checkRemoteWorker: () =>
       inspectRemoteWorkerSecrets(workerName, opts.envName, cfEnv),
   });
+
+  // 0c) On live deploy (--apply), read-only verify D1 database_id <-> database_name
+  //     (or resolve existing D1 by name) BEFORE any build or remote D1 write!
+  let d1NeedsCreate = false;
+  if (opts.apply) {
+    console.log(
+      `[cf-deploy] Preflight verifying D1 database "${databaseName}"...`,
+    );
+    const listRes = await runWrangler(["d1", "list", "--json"], {
+      env: cfEnv,
+      capture: true,
+    });
+    const d1Check = verifyOrResolveD1Target({
+      databaseName,
+      databaseId,
+      d1ListStdout: listRes.stdout,
+    });
+    if (d1Check.resolvedDatabaseId) {
+      databaseId = d1Check.resolvedDatabaseId;
+      console.log(
+        `[cf-deploy] Verified D1 database "${databaseName}" (${databaseId}).`,
+      );
+    } else if (createDb) {
+      d1NeedsCreate = true;
+    } else {
+      throw new Error(
+        `D1 database "${databaseName}" not found and no database_id is configured for target "${target}".\n` +
+          `Set the target's D1 database_id or rerun with --apply --create-db.`,
+      );
+    }
+  }
 
   // 1) Build web assets unless skipped.
   const distIndex = path.join(REPO_ROOT, "apps", "web", "dist", "index.html");
@@ -851,49 +1261,37 @@ async function main() {
     console.log("[cf-deploy] Using existing apps/web/dist build.");
   }
 
-  // 2) Resolve D1 database_id only on live deploy (--apply). Dry-run never calls remote D1 APIs.
-  if (opts.apply && isPlaceholderDatabaseId(databaseId)) {
-    console.log(
-      `[cf-deploy] Looking up existing D1 database "${databaseName}"...`,
-    );
-    const listRes = await runWrangler(["d1", "list", "--json"], {
+  // 2) Create D1 database on live deploy only after all preflight checks & build succeeded.
+  if (opts.apply && d1NeedsCreate) {
+    console.log(`[cf-deploy] Creating D1 database "${databaseName}"...`);
+    const createRes = await runWrangler(["d1", "create", databaseName], {
       env: cfEnv,
       capture: true,
     });
-    const foundId = parseD1ListJson(listRes.stdout, databaseName);
-    if (foundId) {
-      databaseId = foundId;
-      console.log(`[cf-deploy] Found D1 database "${databaseName}" (${databaseId}).`);
-    } else if (createDb) {
-      console.log(`[cf-deploy] Creating D1 database "${databaseName}"...`);
-      const createRes = await runWrangler(["d1", "create", databaseName], {
-        env: cfEnv,
-        capture: true,
-      });
-      const createdId = parseCreatedD1Id(createRes.stdout);
-      if (!createdId) {
-        throw new Error(
-          `Created D1 database "${databaseName}", but could not parse database_id from Wrangler output.`,
-        );
-      }
-      databaseId = createdId;
-      console.log(
-        `[cf-deploy] Created D1 database "${databaseName}" (${databaseId}).`,
-      );
-    } else {
+    const createdId = parseCreatedD1Id(createRes.stdout);
+    if (!createdId) {
       throw new Error(
-        `D1 database "${databaseName}" not found and wrangler.jsonc still has the placeholder database_id.\n` +
-          `Set CLOUDFLARE_D1_DATABASE_ID, update wrangler.jsonc, or rerun with --apply --create-db.`,
+        `Created D1 database "${databaseName}", but could not parse database_id from Wrangler output.`,
       );
     }
+    databaseId = createdId;
+    console.log(
+      `[cf-deploy] Created D1 database "${databaseName}" (${databaseId}).`,
+    );
   }
 
-  // 3) Generate a temporary resolved Wrangler config only when overriding values.
+  // 3) Generate temporary resolved Wrangler config when target or fields differ from wrangler.jsonc.
+  const replaceRoutes =
+    target === "preview" ||
+    opts.customDomain !== undefined ||
+    cleanStr(combinedVars.CLOUDFLARE_CUSTOM_DOMAIN) !== "";
   const needsOverrideConfig =
+    target === "preview" ||
     workerName !== baseConfig.name ||
     databaseName !== dbBinding.database_name ||
     databaseId !== dbBinding.database_id ||
-    customDomains.length > 0;
+    customDomains.length > 0 ||
+    replaceRoutes;
 
   let configPath = wranglerPath;
   if (needsOverrideConfig) {
@@ -907,6 +1305,7 @@ async function main() {
       databaseName,
       databaseId,
       customDomains,
+      replaceRoutes,
     });
     writeFileSync(configPath, `${JSON.stringify(resolved, null, 2)}\n`, "utf8");
     console.log(

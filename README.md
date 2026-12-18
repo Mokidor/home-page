@@ -45,7 +45,7 @@ Click **Deploy to Cloudflare** above (or import the repo in Cloudflare Dashboard
 
 ### Option B: GitHub Actions (`.github/workflows/deploy-cloudflare.yml`)
 
-Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets. Manual `workflow_dispatch` runs default to `dry_run=true` (preview only, zero remote changes); uncheck `dry_run` to deploy, or set repository variable `CLOUDFLARE_DEPLOY=true` for automatic deploys on push to `main`.
+Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets. Manual `workflow_dispatch` runs select targets as a paired environment set (`target_env`: `preview` or `production`, default `preview` + `dry_run=true`) so preview runs never inherit production's D1 `database_id`, custom domain, or health URL; set `CLOUDFLARE_DEPLOY=true` for automatic `production` deploys on push to `main`.
 
 ### Option C: Local CLI & local Workers dev
 
@@ -59,8 +59,11 @@ pnpm cf:dev
 # Default dry-run preview (no remote D1 or Worker mutations)
 pnpm cf:deploy
 
-# Execute remote deploy (preflights AUTH_PEPPER, migrates D1, publishes code+secrets together via --secrets-file, and verifies /api/health)
-pnpm cf:deploy --apply --create-db --sync-secrets
+# Execute isolated preview deploy (never inherits production D1 ID, custom domain, or health URL)
+pnpm cf:deploy --target preview --apply --create-db --sync-secrets
+
+# Execute production deploy (preflights target coherence & AUTH_PEPPER, publishes via --secrets-file, and verifies /api/health)
+pnpm cf:deploy --target production --apply --create-db --sync-secrets
 ```
 
 `wrangler d1 migrations apply DB --remote` is the only migration path on Cloudflare; if it fails, stop the deploy rather than falling back to the Node `migrate()` path.

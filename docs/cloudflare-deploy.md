@@ -59,22 +59,30 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 | Secret | `CLOUDFLARE_API_TOKEN` | 是 | 上一步创建的 Cloudflare API Token |
 | Secret | `AUTH_PEPPER` | 是 | 密码加盐密钥（16 位以上随机字符，在所有远端写入前前置校验） |
 | Secret / Variable | `CLOUDFLARE_ACCOUNT_ID` | 建议 | Cloudflare Account ID（多账号时必填） |
-| Secret / Variable | `CLOUDFLARE_D1_DATABASE_ID` | 否 | 留空时脚本会自动按名称查找或首次创建 D1 数据库 |
-| Variable | `CLOUDFLARE_DEPLOY` | 否 | 设为 `true` 时，每次推送到 `main` 自动部署；默认关闭，仅手动触发 |
-| Variable | `CLOUDFLARE_WORKER_NAME` | 否 | 自定义 Worker 名称（默认 `beacon`） |
-| Variable | `CLOUDFLARE_D1_NAME` | 否 | 自定义 D1 数据库名称（默认 `beacon`） |
-| Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | 自定义域名（多个用逗号分隔，例如 `nav.example.com`） |
-| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | 覆盖部署后必跑的 `/api/health` 探活地址（留空时自动从 Wrangler 部署输出或自定义域名提取） |
+| Variable | `CLOUDFLARE_DEPLOY` | 否 | 设为 `true` 时，每次推送到 `main` 自动部署 `production` 环境；默认关闭 |
+| Variable | `CLOUDFLARE_WORKER_NAME` | 否 | `production` 环境 Worker 名称（默认 `beacon`） |
+| Variable | `CLOUDFLARE_D1_NAME` | 否 | `production` 环境 D1 数据库名称（默认 `beacon`） |
+| Secret / Variable | `CLOUDFLARE_D1_DATABASE_ID` | 否 | `production` 环境 D1 UUID（若填写，部署前会只读校验其远端库名与 `CLOUDFLARE_D1_NAME` 一致） |
+| Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | `production` 环境自定义域名（多个用逗号分隔，例如 `nav.example.com`） |
+| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | `production` 环境 `/api/health` 探活地址（必须与自定义域名或 Worker 域名一致） |
+| Variable | `CLOUDFLARE_PREVIEW_WORKER_NAME` | 否 | `preview` 环境 Worker 名称（默认 `beacon-preview`，严禁与生产同名） |
+| Variable | `CLOUDFLARE_PREVIEW_D1_NAME` | 否 | `preview` 环境 D1 数据库名称（默认 `beacon-preview`，严禁与生产同名） |
+| Secret / Variable | `CLOUDFLARE_PREVIEW_D1_DATABASE_ID` | 否 | `preview` 环境专属 D1 UUID（绝不回退读取生产 `CLOUDFLARE_D1_DATABASE_ID`） |
+| Variable | `CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN` | 否 | `preview` 环境专属自定义域名（绝不继承生产自定义域名） |
+| Variable | `CLOUDFLARE_PREVIEW_DEPLOY_URL` | 否 | `preview` 环境专属 `/api/health` 探活地址 |
+| Secret | `CLOUDFLARE_PREVIEW_AUTH_PEPPER` | 否 | `preview` 环境专属 `AUTH_PEPPER`（未填时复用 `AUTH_PEPPER`） |
 | Secret | `CAIYUN_WEATHER_TOKEN` | 否 | 可选彩云天气 Token |
 | Secret | `QWEATHER_API_KEY` | 否 | 可选和风天气 API Key |
 | Variable | `QWEATHER_API_HOST` | 否 | 可选和风天气专属 API Host |
 | Secret | `OPENWEATHER_API_KEY` | 否 | 可选 OpenWeather API Key |
 | Variable | `ALLOWED_ORIGINS` | 否 | 可选额外允许的写入来源 Origin |
 
-### 3. 触发部署
+### 3. 触发部署（按环境成套选择 + 前置不匹配拦截）
 
-- **手动触发（默认只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。`dry_run` 默认开启（`true`），仅执行本地打包与配置预演，不会修改任何远端 D1 或 Worker；确认就绪后取消勾选 `dry_run` 才会执行真实部署（前置校验密钥、通过 `--secrets-file` 将密钥与代码作为同一版本原子发布，并强制执行 `/api/health` 在线探活）。
-- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动完成前置密钥校验、迁移 D1、代码与 Secret 原子发布及 `/api/health` 校验。
+- **手动触发（默认 `preview` + 只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。
+  - `target_env` 按环境**成套选择** `{ Worker, D1 名称, D1 ID, 自定义域名, 探活地址 }`（可选 `preview` 或 `production`，默认 `preview`），杜绝手动改了测试库名却沿用生产 `D1_DATABASE_ID` 或生产域名的串库风险。
+  - `dry_run` 默认开启（`true`），仅执行本地打包与目标一致性校验，不修改任何远端 D1 或 Worker；取消勾选 `dry_run` 后才执行真实部署，并在任何远端写入前校验目标配对、远端 D1 名称与 ID 映射及 `AUTH_PEPPER`，通过 `--secrets-file` 将密钥与代码同版原子发布，最后强制执行 `/api/health` 在线探活。
+- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动按 `production` 成套配置完成前置校验、迁移 D1、代码与 Secret 原子发布及 `/api/health` 校验。
 
 ---
 
@@ -104,13 +112,16 @@ pnpm cf:dev
 在 `.dev.vars` 中填写 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`（多账号时）与真实 `AUTH_PEPPER`（请勿保留模板默认占位值），然后运行：
 
 ```bash
-# 默认预演模式（不连网修改任何远端 D1 或 Worker）
+# 默认预演模式（同时校验目标环境配置是否自洽，不连网修改任何远端 D1 或 Worker）
 pnpm cf:deploy
 
-# 首次正式部署：前置校验 AUTH_PEPPER、查找或创建 D1、远程迁移、通过 --secrets-file 将密钥与代码原子发布，并必跑 /api/health 校验
-pnpm cf:deploy --apply --create-db --sync-secrets
+# 部署到独立的 preview 预发环境（绝不继承生产 D1 ID、自定义域名或探活地址）
+pnpm cf:deploy --target preview --apply --create-db --sync-secrets
 
-# 后续日常更新部署（前置校验远端 Worker 已存在 AUTH_PEPPER，发布后同样必跑 /api/health 校验）
+# 首次部署到 production 生产环境（前置校验目标配对与 AUTH_PEPPER、通过 --secrets-file 原子发布，并必跑 /api/health）
+pnpm cf:deploy --target production --apply --create-db --sync-secrets
+
+# 生产环境日常更新部署（前置只读校验远端 D1 ID/名称与 AUTH_PEPPER，发布后必跑 /api/health）
 pnpm cf:deploy --apply
 ```
 
