@@ -163,4 +163,30 @@ describe("GET /api/icon", () => {
       (await makeApp(throwing).request("/?domain=example.com")).status,
     ).toBe(502);
   });
+
+  it("prefers higher-resolution PNG over tiny 16x16 icon when sz >= 128", async () => {
+    const makePng = (width: number, height: number): ArrayBuffer => {
+      const ab = new ArrayBuffer(24);
+      const buf = new Uint8Array(ab);
+      buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      const view = new DataView(ab);
+      view.setUint32(16, width);
+      view.setUint32(20, height);
+      return ab;
+    };
+    const tiny = makePng(16, 16);
+    const hd = makePng(256, 256);
+    const fetchImpl = vi.fn(async (url: string | URL) => {
+      const s = String(url);
+      if (s.includes("google.com/s2/favicons")) {
+        return new Response(hd, { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response(tiny, { status: 200, headers: { "content-type": "image/png" } });
+    });
+
+    const res = await makeApp(fetchImpl).request("/?domain=sharp.example&sz=256");
+    expect(res.status).toBe(200);
+    const out = await res.arrayBuffer();
+    expect(new DataView(out).getUint32(16)).toBe(256);
+  });
 });

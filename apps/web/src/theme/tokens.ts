@@ -100,7 +100,7 @@ export const LEDGER_DARK_TOKENS: ThemeTokens = {
   text: "#e8ecf4",
   muted: "#7c8494",
   accent: "#4c9eff",
-  radius: "12px",
+  radius: "8px",
   blur: "16px",
   ease: HP_EASE,
 };
@@ -117,7 +117,7 @@ export const LEDGER_LIGHT_TOKENS: ThemeTokens = {
   text: "#1a1e28",
   muted: "#5c6474",
   accent: "#2470cc",
-  radius: "12px",
+  radius: "8px",
   blur: "16px",
   ease: HP_EASE,
 };

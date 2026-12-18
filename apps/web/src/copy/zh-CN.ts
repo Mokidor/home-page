@@ -149,6 +149,10 @@ export const zhCN = {
   "cardSize.large": "宽大",
   "cardSize.xl": "巨幅",
   "cardSize.reset": "重置",
+  "cardShowcase.toggle": "悬浮动效",
+  "cardShowcase.on": "开",
+  "cardShowcase.off": "关",
+  "settings.cardShowcase": "卡片悬浮 360° 翻转展示",
 
   // Tabs
   "tabs.ariaLabel": "页面",

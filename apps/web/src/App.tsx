@@ -10,12 +10,13 @@ import {
 
 import { useBootstrapQuery } from "./api/queries";
 import { SettingsEntry } from "./features/settings/SettingsEntry";
-import { CardSizeControl } from "./features/cards/CardSizeControl";
+import { CardShowcaseToggle, CardSizeControl } from "./features/cards/CardSizeControl";
 import { ThemeToggle } from "./features/theme/ThemeToggle";
 import { WeatherWidget } from "./features/weather/WeatherWidget";
 import { useT } from "./copy";
 import { lucideIconProps } from "./lib/lucide";
 import { useCardScaleSync } from "./hooks/useCardScale";
+import { useShowcaseEnabledSync } from "./hooks/useShowcaseEnabled";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useLocaleFromBootstrap } from "./hooks/useLocaleFromBootstrap";
 import { useLocaleToggle } from "./hooks/useLocaleToggle";
@@ -101,6 +102,7 @@ function AppChrome({ wallpaper }: { wallpaper: ReturnType<typeof useWallpaperFro
           <button aria-label={t("home.prev")} onClick={() => wallpaper.move(-1)}><ChevronLeft {...lucideIconProps(16)} aria-hidden /></button>
           <button aria-label={t("home.next")} onClick={() => wallpaper.move(1)}><ChevronRight {...lucideIconProps(16)} aria-hidden /></button>
         </div>
+        <CardShowcaseToggle />
         <CardSizeControl />
         <button className="hp-command" aria-label={t("palette.aria")} onClick={() => setPaletteOpen(true)}>
           <Command {...lucideIconProps(16)} aria-hidden />{t("home.command")}<kbd>Ctrl K</kbd>
@@ -156,6 +158,8 @@ export function App() {
   const wallpaper = useWallpaperFromBootstrap();
   // Adjustable bookmark card scale (localStorage + bootstrap theme_tokens).
   useCardScaleSync();
+  // Hover 360-degree showcase toggle (localStorage + bootstrap theme_tokens).
+  useShowcaseEnabledSync();
 
   return (
     <BrowserRouter>

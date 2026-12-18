@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as fc from "fast-check";
 
-import { HP_STYLE_NODE_IDS } from "./contract";
+import { HP_PRESET_ATTR, HP_STYLE_NODE_IDS } from "./contract";
 import {
   applyThemeState,
   ensureStyleNodes,
@@ -13,6 +13,7 @@ import {
   type ThemeEngineState,
 } from "./engine";
 import { apertureCss } from "./presets/apertureCss";
+import { ledgerCss } from "./presets/ledgerCss";
 import { signalCss } from "./presets/signalCss";
 import { registry } from "./presets/registry";
 
@@ -183,6 +184,38 @@ describe("theme engine", () => {
     expect(fromFile.replace(/\r\n/g, "\n").trimEnd()).toBe(
       signalCss.replace(/\r\n/g, "\n").trimEnd()
     );
+  });
+
+  it("ledger.css file stays in sync with ledgerCss string export", () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const fromFile = readFileSync(join(dir, "presets", "ledger.css"), "utf8");
+    expect(fromFile.replace(/\r\n/g, "\n").trimEnd()).toBe(
+      ledgerCss.replace(/\r\n/g, "\n").trimEnd()
+    );
+  });
+
+  it("applyThemeState sets data-hp-preset and all three presets style visible surfaces distinctly", () => {
+    const { doc } = createMockDocument();
+    const a = registry.get("aperture").css;
+    const s = registry.get("signal").css;
+    const l = registry.get("ledger").css;
+    for (const css of [a, s, l]) {
+      expect(css).toContain("--hp-sun:");
+      expect(css).toContain(".hp-search");
+      expect(css).toContain(".hp-group");
+      expect(css).toContain(".hp-sky");
+    }
+    expect(a).toContain("border-radius: 999px;");
+    expect(s).toContain("border-radius: 20px;");
+    expect(l).toContain("border-radius: 8px;");
+
+    const prev: ThemeEngineState = { tokens: {}, presetId: "aperture", customCss: "" };
+    applyThemeState(doc, null, prev);
+    expect(doc.documentElement.getAttribute(HP_PRESET_ATTR)).toBe("aperture");
+
+    const next: ThemeEngineState = { tokens: {}, presetId: "ledger", customCss: "" };
+    applyThemeState(doc, prev, next);
+    expect(doc.documentElement.getAttribute(HP_PRESET_ATTR)).toBe("ledger");
   });
 
   // Feature: beacon-web-mvp, Property 57: Token 变量 CSS 生成
