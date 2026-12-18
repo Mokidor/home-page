@@ -20,7 +20,7 @@
     "smoke": "pnpm --filter @beacon/server exec vitest run src/node.smoke.test.ts",
     "db:generate": "pnpm --filter @beacon/db run generate",
     "db:migrate": "pnpm --filter @beacon/db run migrate",
-    "deploy": "node scripts/cf-deploy.mjs --skip-build-if-present",
+    "deploy": "node scripts/cf-deploy.mjs --apply --skip-build-if-present",
     "cf:wrangler": "node scripts/cf-wrangler.mjs",
     "cf:dev": "node scripts/cf-wrangler.mjs dev",
     "cf:migrate:local": "node scripts/cf-wrangler.mjs d1 migrations apply DB --local",
@@ -39,6 +39,9 @@
       },
       "CAIYUN_WEATHER_TOKEN": {
         "description": "Optional Caiyun Weather API token. Open-Meteo works without any key."
+      },
+      "QWEATHER_API_KEY": {
+        "description": "Optional QWeather API key. Open-Meteo works without any key."
       },
       "OPENWEATHER_API_KEY": {
         "description": "Optional OpenWeather API key. Open-Meteo works without any key."

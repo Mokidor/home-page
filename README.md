@@ -31,7 +31,7 @@ Optional Node flags (set to `1` or `true` to enable; default off for plain-HTTP 
 
 ## Cloudflare Workers + D1 deploy
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Mokidor/home-page)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/snakejohn/home-page)
 
 Beacon runs natively on **Cloudflare Workers + Static Assets + D1** (free tier friendly). Full bilingual/Chinese guide: [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md).
 
@@ -41,23 +41,26 @@ Click **Deploy to Cloudflare** above (or import the repo in Cloudflare Dashboard
 
 - Cloudflare provisions D1 (`DB`) automatically and prompts for `AUTH_PEPPER` via `.dev.vars.example` + `package.json` `cloudflare.bindings`.
 - Build command: `pnpm build`
-- Deploy command: `pnpm run deploy` (applies remote D1 migrations by binding name `DB` and deploys the Worker + Static Assets).
+- Deploy command: `pnpm run deploy` (verifies `AUTH_PEPPER` before any remote write, applies remote D1 migrations by binding name `DB`, and deploys the Worker + Static Assets).
 
 ### Option B: GitHub Actions (`.github/workflows/deploy-cloudflare.yml`)
 
-Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets, then run **Deploy Cloudflare** manually (`workflow_dispatch`) or set repository variable `CLOUDFLARE_DEPLOY=true` for automatic deploys on push to `main`.
+Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets. Manual `workflow_dispatch` runs default to `dry_run=true` (preview only, zero remote changes); uncheck `dry_run` to deploy, or set repository variable `CLOUDFLARE_DEPLOY=true` for automatic deploys on push to `main`.
 
 ### Option C: Local CLI & local Workers dev
 
 ```bash
 # Local Workers + local D1 preview
-cp .dev.vars.example .dev.vars   # set AUTH_PEPPER (16+ random chars)
+cp .dev.vars.example .dev.vars   # set a real AUTH_PEPPER (16+ random chars)
 pnpm build
 pnpm cf:migrate:local
 pnpm cf:dev
 
-# One-command remote deploy (resolves/creates D1 without editing tracked wrangler.jsonc)
-pnpm cf:deploy --create-db --sync-secrets
+# Default dry-run preview (no remote D1 or Worker mutations)
+pnpm cf:deploy
+
+# Execute remote deploy (validates AUTH_PEPPER before any remote D1 write)
+pnpm cf:deploy --apply --create-db --sync-secrets
 ```
 
 `wrangler d1 migrations apply DB --remote` is the only migration path on Cloudflare; if it fails, stop the deploy rather than falling back to the Node `migrate()` path.
@@ -109,7 +112,7 @@ For production behind TLS termination, enable both `COOKIE_SECURE` and `TRUST_PR
 | `pnpm cf:migrate:local` | Apply D1 migrations to local Wrangler D1 |
 | `pnpm cf:migrate:remote` | Apply D1 migrations to remote Cloudflare D1 (`DB` binding) |
 | `pnpm cf:dry-run` | Validate Worker bundle and Wrangler config locally |
-| `pnpm cf:deploy` | Build, resolve/create D1, migrate, and deploy to Cloudflare Workers |
+| `pnpm cf:deploy` | Dry-run preview by default; pass `--apply` to validate secrets, migrate D1, and deploy |
 | `pnpm cf:secret` | Upload `AUTH_PEPPER` from env or `.dev.vars` as a Worker secret |
 | `pnpm typecheck` | Typecheck all packages |
 | `pnpm lint:rules` | Static rules (no `db.transaction(`, no decorative unicode) |

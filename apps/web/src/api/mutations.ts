@@ -629,28 +629,33 @@ export function useCreateLinkMutation(onErrorMessage?: MutationErrorHandler) {
     onMutate: async (input) => {
       const snap = await snapshotBootstrap(qc);
       const old = snap.previous;
-      if (old) {
+      if (old && old.groups.some((g) => g.id === input.groupId)) {
         const tempId = nextTempId();
         const now = Date.now();
         const siblings = old.links.filter((l) => l.groupId === input.groupId);
         const position = nextPosition(siblings.map((l) => l.position));
         const optimistic = toOptimisticLink(input, tempId, now, position);
         setBootstrap(qc, applyCreateLink(old, optimistic));
-        return { ...snap, tempId };
+        return { ...snap, tempId, inBootstrap: true };
       }
-      return { ...snap, tempId: undefined as number | undefined };
+      return { ...snap, tempId: undefined as number | undefined, inBootstrap: false };
     },
     onError: (err, _input, ctx) => rollback(qc, ctx, err, onErrorMessage),
     onSuccess: (created, _input, ctx) => {
-      commitOnSuccess(qc, ctx, (old) => ({
-        ...old,
-        links:
-          ctx?.tempId !== undefined
-            ? replaceTempEntity(old.links, ctx.tempId, created)
-            : old.links.some((l) => l.id === created.id)
-              ? old.links.map((l) => (l.id === created.id ? created : l))
-              : [...old.links, created],
-      }));
+      if (ctx?.inBootstrap === false) return;
+      commitOnSuccess(qc, ctx, (old) =>
+        old.groups.some((g) => g.id === created.groupId)
+          ? {
+              ...old,
+              links:
+                ctx?.tempId !== undefined
+                  ? replaceTempEntity(old.links, ctx.tempId, created)
+                  : old.links.some((l) => l.id === created.id)
+                    ? old.links.map((l) => (l.id === created.id ? created : l))
+                    : [...old.links, created],
+            }
+          : old,
+      );
     },
   });
 }

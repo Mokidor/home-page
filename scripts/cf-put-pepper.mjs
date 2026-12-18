@@ -8,6 +8,7 @@
 
 import { spawn } from "node:child_process";
 
+import { validateAuthPepper } from "./cf-deploy.mjs";
 import {
   REPO_ROOT,
   buildCloudflareEnv,
@@ -17,16 +18,17 @@ import {
 
 const devVars = loadOptionalDevVars(REPO_ROOT);
 const env = { ...buildCloudflareEnv(process.env, devVars), CI: "1" };
-const pepper = (process.env.AUTH_PEPPER ?? devVars.AUTH_PEPPER ?? "").trim();
+const rawPepper = process.env.AUTH_PEPPER ?? devVars.AUTH_PEPPER ?? "";
 
 if (!env.CLOUDFLARE_API_TOKEN) {
   console.error("ERROR: CLOUDFLARE_API_TOKEN missing from environment and .dev.vars");
   process.exit(1);
 }
-if (!pepper || pepper.length < 16) {
-  console.error(
-    `ERROR: AUTH_PEPPER missing or too short (${pepper ? pepper.length : 0} chars; want 16+).`,
-  );
+let pepper;
+try {
+  pepper = validateAuthPepper(rawPepper, { required: true });
+} catch (err) {
+  console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
 }
 console.log(`AUTH_PEPPER length ${pepper.length} - uploading as a Worker secret`);

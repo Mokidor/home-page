@@ -148,7 +148,7 @@ export function pagesRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const existing = await findPageById(deps.db, id);
-    if (!existing) {
+    if (!existing || existing.slug === VAULT_PAGE_SLUG) {
       return c.json({ error: "资源不存在", code: ErrorCode.NOT_FOUND }, 404);
     }
 
@@ -236,7 +236,8 @@ export function pagesRoutes(deps: AppDeps): Hono<AppEnv> {
         .returning({ id: pages.id }),
     ]);
     if (!deleted.length) {
-      if (!(await findPageById(deps.db, id))) {
+      const target = await findPageById(deps.db, id);
+      if (!target || target.slug === VAULT_PAGE_SLUG) {
         return c.json({ error: "资源不存在", code: ErrorCode.NOT_FOUND }, 404);
       }
       return c.json(

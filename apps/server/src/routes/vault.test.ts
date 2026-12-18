@@ -144,6 +144,27 @@ describe("Hidden group vault routes (/api/vault)", () => {
       expect(expText).not.toContain(VAULT_PAGE_SLUG);
       expect(expText).not.toContain("Secret Bookmark");
       expect(expText).not.toContain(SERVER_SETTINGS_KEYS.VAULT_PASSPHRASE);
+
+      // Probing PATCH or DELETE on the hidden vault backing page ID returns 404.
+      const vaultPageId = unlock1.group!.pageId;
+      const patchVaultPage = await app.request(
+        `http://localhost/api/pages/${vaultPageId}`,
+        {
+          method: "PATCH",
+          headers: { ...ORIGIN_HEADERS, Cookie: cookie },
+          body: JSON.stringify({ slug: "exposed-vault", isPrivate: false }),
+        },
+      );
+      expect(patchVaultPage.status).toBe(404);
+
+      const deleteVaultPage = await app.request(
+        `http://localhost/api/pages/${vaultPageId}`,
+        {
+          method: "DELETE",
+          headers: { Origin: "http://localhost", Cookie: cookie },
+        },
+      );
+      expect(deleteVaultPage.status).toBe(404);
     } finally {
       await close();
     }

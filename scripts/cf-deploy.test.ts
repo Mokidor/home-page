@@ -1,24 +1,32 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   PLACEHOLDER_D1_ID,
   buildResolvedWranglerConfig,
   collectSecretsToSync,
+  hasRemoteSecret,
+  isPlaceholderAuthPepper,
   isPlaceholderDatabaseId,
   parseCreatedD1Id,
   parseCustomDomains,
   parseD1ListJson,
   parseDeployArgs,
+  parseSecretListJson,
   parseWranglerJsonc,
+  preflightAuthPepper,
   stripJsoncComments,
+  validateAuthPepper,
 } from "./cf-deploy.mjs";
 import {
   REPO_ROOT,
   buildCloudflareEnv,
   resolveWranglerCommand,
 } from "./cf-wrangler.mjs";
+
+const UPSTREAM_DEPLOY_BUTTON_URL =
+  "https://deploy.workers.cloudflare.com/?url=https://github.com/snakejohn/home-page";
 
 describe("cf-deploy helpers", () => {
   it("strips JSONC line/block comments and trailing commas without mangling URLs", () => {
@@ -58,7 +66,7 @@ describe("cf-deploy helpers", () => {
     ).toBe(false);
   });
 
-  it("parses D1 UUIDs from wrangler d1 list and d1 create outputs", () => {
+  it("parses D1 UUIDs and remote secret lists from wrangler JSON outputs", () => {
     const listOut = `noise before\n[{"uuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","name":"beacon"}]\n`;
     expect(parseD1ListJson(listOut, "beacon")).toBe(
       "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -77,6 +85,14 @@ describe("cf-deploy helpers", () => {
     expect(parseCreatedD1Id(createToml)).toBe(
       "abcdef12-3456-7890-abcd-ef1234567890",
     );
+
+    const secretJson = `[{"name":"AUTH_PEPPER","type":"secret_text"},{"name":"OPENWEATHER_API_KEY","type":"secret_text"}]`;
+    expect(parseSecretListJson(secretJson)).toEqual([
+      "AUTH_PEPPER",
+      "OPENWEATHER_API_KEY",
+    ]);
+    expect(hasRemoteSecret(secretJson, "AUTH_PEPPER")).toBe(true);
+    expect(hasRemoteSecret("[]", "AUTH_PEPPER")).toBe(false);
   });
 
   it("rebases Wrangler paths when emitting .wrangler/deploy.json", () => {
@@ -118,28 +134,136 @@ describe("cf-deploy helpers", () => {
     ]);
   });
 
-  it("collects non-empty secrets and validates AUTH_PEPPER length", () => {
+  it("rejects missing, too-short, or example-placeholder AUTH_PEPPER values", () => {
+    expect(isPlaceholderAuthPepper("change-me-to-a-long-random-secret")).toBe(true);
+    expect(isPlaceholderAuthPepper("your-long-random-secret")).toBe(true);
+    expect(isPlaceholderAuthPepper("9f8e7d6c5b4a39281726354433221100")).toBe(false);
+
+    expect(() => validateAuthPepper("", { required: true })).toThrow(
+      /Missing required AUTH_PEPPER/,
+    );
+    expect(() =>
+      collectSecretsToSync({ AUTH_PEPPER: "   " }, { requireAuthPepper: true }),
+    ).toThrow(/Missing required AUTH_PEPPER/);
     expect(() => collectSecretsToSync({ AUTH_PEPPER: "too-short" })).toThrow(
       /AUTH_PEPPER is too short/,
     );
+    expect(() =>
+      collectSecretsToSync(
+        { AUTH_PEPPER: "change-me-to-a-long-random-secret" },
+        { requireAuthPepper: true },
+      ),
+    ).toThrow(/example placeholder/);
+
     expect(
-      collectSecretsToSync({
-        AUTH_PEPPER: "a-very-long-random-pepper-secret",
-        CAIYUN_WEATHER_TOKEN: "  ",
-        OPENWEATHER_API_KEY: "ow-key-123",
-        ALLOWED_ORIGINS: "https://nav.example.com",
-      }),
+      collectSecretsToSync(
+        {
+          AUTH_PEPPER: "a-very-long-random-pepper-secret",
+          CAIYUN_WEATHER_TOKEN: "  ",
+          QWEATHER_API_KEY: "qw-key-456",
+          OPENWEATHER_API_KEY: "ow-key-123",
+          ALLOWED_ORIGINS: "https://nav.example.com",
+        },
+        { requireAuthPepper: true },
+      ),
     ).toEqual([
       ["AUTH_PEPPER", "a-very-long-random-pepper-secret"],
+      ["QWEATHER_API_KEY", "qw-key-456"],
       ["OPENWEATHER_API_KEY", "ow-key-123"],
       ["ALLOWED_ORIGINS", "https://nav.example.com"],
     ]);
   });
 
-  it("parses CLI deploy flags and rejects unknown options", () => {
+  it("preflights AUTH_PEPPER before any remote D1 or Worker write", async () => {
+    const checkNeverCalled = vi.fn();
+
+    // 1) --sync-secrets with missing AUTH_PEPPER fails before even probing Cloudflare
+    await expect(
+      preflightAuthPepper({
+        apply: true,
+        syncSecrets: true,
+        workerName: "beacon-test",
+        vars: {},
+        baseConfig: {},
+        checkRemoteWorker: checkNeverCalled,
+      }),
+    ).rejects.toThrow(/Missing required AUTH_PEPPER/);
+    expect(checkNeverCalled).not.toHaveBeenCalled();
+
+    // 2) Initial deploy without --sync-secrets fails before migrating D1
+    await expect(
+      preflightAuthPepper({
+        apply: true,
+        syncSecrets: false,
+        workerName: "beacon-new",
+        vars: {},
+        baseConfig: {},
+        checkRemoteWorker: async () => ({
+          workerExists: false,
+          hasAuthPepper: false,
+        }),
+      }),
+    ).rejects.toThrow(/does not exist yet \(initial deploy\)/);
+
+    // 3) Existing Worker missing AUTH_PEPPER without --sync-secrets fails before migrating D1
+    await expect(
+      preflightAuthPepper({
+        apply: true,
+        syncSecrets: false,
+        workerName: "beacon-misconfigured",
+        vars: {},
+        baseConfig: {},
+        checkRemoteWorker: async () => ({
+          workerExists: true,
+          hasAuthPepper: false,
+        }),
+      }),
+    ).rejects.toThrow(/does not have secret AUTH_PEPPER configured/);
+
+    // 4) Existing Worker that already has AUTH_PEPPER passes without overwriting secrets
+    const existingOk = await preflightAuthPepper({
+      apply: true,
+      syncSecrets: false,
+      workerName: "beacon-prod",
+      vars: {},
+      baseConfig: {},
+      checkRemoteWorker: async () => ({
+        workerExists: true,
+        hasAuthPepper: true,
+      }),
+    });
+    expect(existingOk.workerExists).toBe(true);
+    expect(existingOk.remoteHasAuthPepper).toBe(true);
+
+    // 5) Initial deploy with --sync-secrets and valid AUTH_PEPPER passes preflight
+    const initialOk = await preflightAuthPepper({
+      apply: true,
+      syncSecrets: true,
+      workerName: "beacon-new",
+      vars: { AUTH_PEPPER: "9f8e7d6c5b4a39281726354433221100" },
+      baseConfig: {},
+      checkRemoteWorker: async () => ({
+        workerExists: false,
+        hasAuthPepper: false,
+      }),
+    });
+    expect(initialOk.workerExists).toBe(false);
+    expect(initialOk.secretsToSync).toEqual([
+      ["AUTH_PEPPER", "9f8e7d6c5b4a39281726354433221100"],
+    ]);
+  });
+
+  it("defaults CLI to dry-run unless --apply is explicitly passed", () => {
+    // Default invocation -> dry-run only (no remote writes)
+    expect(parseDeployArgs([])).toMatchObject({
+      dryRun: true,
+      apply: false,
+    });
+
+    // Explicit --apply -> live deploy
     expect(
       parseDeployArgs([
-        "--dry-run",
+        "--apply",
         "--skip-build-if-present",
         "--create-db",
         "--sync-secrets",
@@ -149,7 +273,8 @@ describe("cf-deploy helpers", () => {
         "production",
       ]),
     ).toMatchObject({
-      dryRun: true,
+      dryRun: false,
+      apply: true,
       skipBuildIfPresent: true,
       createDb: true,
       syncSecrets: true,
@@ -157,7 +282,33 @@ describe("cf-deploy helpers", () => {
       envName: "production",
     });
 
+    expect(() => parseDeployArgs(["--dry-run", "--apply"])).toThrow(
+      /Cannot combine --dry-run and --apply/,
+    );
     expect(() => parseDeployArgs(["--bogus"])).toThrow(/Unknown option/);
+  });
+
+  it("keeps Deploy-to-Cloudflare buttons pointed at upstream and workflow defaulted to dry-run", () => {
+    for (const rel of ["README.md", "docs/cloudflare-deploy.md"]) {
+      const content = readFileSync(path.join(REPO_ROOT, rel), "utf8");
+      const matches = [
+        ...content.matchAll(
+          /https:\/\/deploy\.workers\.cloudflare\.com\/\?url=[^\s)]+/g,
+        ),
+      ].map((m) => m[0]);
+      expect(matches.length, `${rel} deploy button`).toBeGreaterThan(0);
+      for (const url of matches) {
+        expect(url).toBe(UPSTREAM_DEPLOY_BUTTON_URL);
+      }
+    }
+
+    const workflow = readFileSync(
+      path.join(REPO_ROOT, ".github", "workflows", "deploy-cloudflare.yml"),
+      "utf8",
+    );
+    expect(workflow).toMatch(/dry_run:\s*\n(?:\s+.*\n)*?\s+default:\s*true/);
+    expect(workflow).toContain("TRIMMED_PEPPER");
+    expect(workflow).toContain("--apply");
   });
 
   it("resolves workspace wrangler and merges Cloudflare env fallbacks safely", () => {

@@ -1,6 +1,6 @@
 // Cloudflare Workers + Static Assets (DESIGN.md §10.1 / design §3.2)
-// Quick deploy:
-//   pnpm cf:deploy --create-db --sync-secrets
+// Quick deploy (dry-run by default; pass --apply to execute remote changes):
+//   pnpm cf:deploy --apply --create-db --sync-secrets
 // Or step-by-step (uses D1 binding name DB so custom DB names work too):
 //   pnpm build
 //   pnpm cf:migrate:remote

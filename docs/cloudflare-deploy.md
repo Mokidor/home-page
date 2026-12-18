@@ -6,14 +6,14 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 
 ## 方式一：Deploy to Cloudflare 一键部署（推荐，零命令行）
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Mokidor/home-page)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/snakejohn/home-page)
 
 点击上方按钮后，Cloudflare 会自动完成以下流程：
 
 1. 将仓库克隆到你自己的 GitHub / GitLab 账号。
 2. 自动创建并绑定 D1 数据库（`DB`），自动回填真实的 `database_id` 到 `wrangler.jsonc`。
 3. 根据 `.dev.vars.example` 与 `package.json` 中的 `cloudflare.bindings` 提示你填写必填密钥 `AUTH_PEPPER`（建议本地用 `openssl rand -hex 32` 生成 16 位以上随机字符串）。
-4. 自动执行 `pnpm build` 与 `pnpm run deploy`（通过绑定名 `DB` 执行远程 D1 迁移并部署 Worker 与前端资源）。
+4. 自动执行 `pnpm build` 与 `pnpm run deploy`（先校验 `AUTH_PEPPER`，再通过绑定名 `DB` 执行远程 D1 迁移并部署 Worker 与前端资源）。
 5. 自动开启 Workers Builds CI/CD，后续每次推送代码自动构建部署。
 
 首次部署完成后，访问分配的 `https://<worker-name>.<subdomain>.workers.dev`，按初始化向导设置管理员密码即可自动写入默认书签与搜索引擎。
@@ -31,7 +31,7 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 3. 在 Worker 设置中绑定名为 `DB` 的 D1 数据库（或将真实 `database_id` 写入 `wrangler.jsonc`）。
 4. 在 **Settings -> Variables and Secrets** 中添加 Secret：
    - `AUTH_PEPPER`（必填，16 位以上随机字符串）
-   - `CAIYUN_WEATHER_TOKEN` / `OPENWEATHER_API_KEY`（可选，天气默认使用免 Key 的 Open-Meteo）
+   - `CAIYUN_WEATHER_TOKEN` / `QWEATHER_API_KEY` / `OPENWEATHER_API_KEY`（可选，天气未配置密钥时自动降级到免 Key 的 Open-Meteo）
    - `ALLOWED_ORIGINS`（可选，仅前后端分离跨域部署时填写逗号分隔的 Origin）
 5. 保存并触发部署。
 
@@ -57,7 +57,7 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 | 类型 | 名称 | 必填 | 说明 |
 |------|------|------|------|
 | Secret | `CLOUDFLARE_API_TOKEN` | 是 | 上一步创建的 Cloudflare API Token |
-| Secret | `AUTH_PEPPER` | 是 | 密码加盐密钥（16 位以上随机字符） |
+| Secret | `AUTH_PEPPER` | 是 | 密码加盐密钥（16 位以上随机字符，在所有远端写入前前置校验） |
 | Secret / Variable | `CLOUDFLARE_ACCOUNT_ID` | 建议 | Cloudflare Account ID（多账号时必填） |
 | Secret / Variable | `CLOUDFLARE_D1_DATABASE_ID` | 否 | 留空时脚本会自动按名称查找或首次创建 D1 数据库 |
 | Variable | `CLOUDFLARE_DEPLOY` | 否 | 设为 `true` 时，每次推送到 `main` 自动部署；默认关闭，仅手动触发 |
@@ -66,13 +66,15 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 | Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | 自定义域名（多个用逗号分隔，例如 `nav.example.com`） |
 | Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | 部署完成后的访问地址（填写后自动执行 `/api/health` 探活） |
 | Secret | `CAIYUN_WEATHER_TOKEN` | 否 | 可选彩云天气 Token |
+| Secret | `QWEATHER_API_KEY` | 否 | 可选和风天气 API Key |
+| Variable | `QWEATHER_API_HOST` | 否 | 可选和风天气专属 API Host |
 | Secret | `OPENWEATHER_API_KEY` | 否 | 可选 OpenWeather API Key |
 | Variable | `ALLOWED_ORIGINS` | 否 | 可选额外允许的写入来源 Origin |
 
 ### 3. 触发部署
 
-- **手动触发**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**（支持勾选 `dry_run` 仅做打包校验，不执行远端变更）。
-- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动构建、迁移 D1、同步 Secret 并上线。
+- **手动触发（默认只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。`dry_run` 默认开启（`true`），仅执行本地打包与配置预演，不会修改任何远端 D1 或 Worker；确认就绪后取消勾选 `dry_run` 才会执行真实部署（并在任何远端写入前校验 `CLOUDFLARE_API_TOKEN` 与 `AUTH_PEPPER`）。
+- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动完成前置密钥校验、迁移 D1、同步 Secret 并上线。
 
 ---
 
@@ -99,17 +101,17 @@ pnpm cf:dev
 
 ### 一键部署到线上 Cloudflare
 
-在 `.dev.vars` 中填写 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`（多账号时）与 `AUTH_PEPPER`，然后直接运行：
+在 `.dev.vars` 中填写 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`（多账号时）与真实 `AUTH_PEPPER`（请勿保留模板默认占位值），然后运行：
 
 ```bash
-# 仅本地校验打包（不连网修改远端）
-pnpm cf:dry-run
-
-# 首次部署：自动构建、查找或创建 D1 数据库、执行远程迁移、部署 Worker 并上传 Secret
-pnpm cf:deploy --create-db --sync-secrets
-
-# 后续日常更新部署
+# 默认预演模式（不连网修改任何远端 D1 或 Worker）
 pnpm cf:deploy
+
+# 首次正式部署：先校验 AUTH_PEPPER，再自动查找或创建 D1 数据库、执行远程迁移、部署 Worker 并上传 Secret
+pnpm cf:deploy --apply --create-db --sync-secrets
+
+# 后续日常更新部署（前置校验远端 Worker 已存在 AUTH_PEPPER Secret，无需重复覆盖密钥）
+pnpm cf:deploy --apply
 ```
 
 脚本会把解析后的临时配置写入已忽略的 `.wrangler/deploy.json`，不会污染仓库中的 `wrangler.jsonc`。
@@ -144,7 +146,7 @@ pnpm cf:secret
 
 1. **访问 `/api/bootstrap` 返回 `500 Server misconfigured`**
    - 原因：Worker 尚未配置 `AUTH_PEPPER` Secret。
-   - 解决：在 Cloudflare 控制台添加 `AUTH_PEPPER` Secret，或本地执行 `pnpm cf:secret` / `pnpm cf:deploy --sync-secrets`。
+   - 解决：在 Cloudflare 控制台添加 `AUTH_PEPPER` Secret，或本地执行 `pnpm cf:secret` / `pnpm cf:deploy --apply --sync-secrets`。
 2. **首次打开空白或停留在设置向导**
    - 原因：D1 仅执行了建表迁移，尚未完成管理员初始化。
    - 解决：在首次访问页面的初始化向导中设置管理员密码（10-128 位），提交后服务端会在 D1 中自动写入默认搜索引擎、分组与示例书签。

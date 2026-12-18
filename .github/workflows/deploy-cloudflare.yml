@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Bundle and verify config without deploying to Cloudflare"
+        description: "Preview only: bundle and validate config without touching remote D1 or Worker (uncheck to deploy)"
         type: boolean
-        default: false
+        default: true
       skip_migrations:
-        description: "Skip remote D1 migrations"
+        description: "Skip remote D1 migrations (only applies when dry_run is unchecked)"
         type: boolean
         default: false
       worker_name:
@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 15
     # Automatic push deploys are opt-in via repo variable CLOUDFLARE_DEPLOY=true
     # so forks without Cloudflare credentials never see failing push runs.
+    # Manual workflow_dispatch defaults to dry_run=true (zero remote writes).
     if: github.event_name == 'workflow_dispatch' || vars.CLOUDFLARE_DEPLOY == 'true'
 
     steps:
@@ -50,18 +51,33 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Resolve deploy mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
+            echo "dry_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Validate Cloudflare credentials
-        if: ${{ !inputs.dry_run }}
+      - name: Validate Cloudflare credentials and AUTH_PEPPER
+        if: ${{ steps.mode.outputs.dry_run != 'true' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AUTH_PEPPER: ${{ secrets.AUTH_PEPPER }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "::error::Missing repository secret CLOUDFLARE_API_TOKEN. See docs/cloudflare-deploy.md."
             exit 1
           fi
+          TRIMMED_PEPPER="$(printf '%s' "$AUTH_PEPPER" | tr -d '[:space:]')"
+          if [ "${#TRIMMED_PEPPER}" -lt 16 ]; then
+            echo "::error::Missing or too-short repository secret AUTH_PEPPER (require 16+ characters) before running remote D1 migrations or Worker deploy. See docs/cloudflare-deploy.md."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
 
       - name: Typecheck
         run: pnpm typecheck
@@ -79,13 +95,15 @@ jobs:
           CLOUDFLARE_CUSTOM_DOMAIN: ${{ vars.CLOUDFLARE_CUSTOM_DOMAIN }}
           AUTH_PEPPER: ${{ secrets.AUTH_PEPPER }}
           CAIYUN_WEATHER_TOKEN: ${{ secrets.CAIYUN_WEATHER_TOKEN }}
+          QWEATHER_API_KEY: ${{ secrets.QWEATHER_API_KEY }}
+          QWEATHER_API_HOST: ${{ vars.QWEATHER_API_HOST }}
           OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
         run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "${{ steps.mode.outputs.dry_run }}" = "true" ]; then
             ARGS=(--skip-build --dry-run)
           else
-            ARGS=(--skip-build --create-db --sync-secrets)
+            ARGS=(--apply --skip-build --create-db --sync-secrets)
             if [ "${{ inputs.skip_migrations }}" = "true" ]; then
               ARGS+=(--skip-migrations)
             fi
@@ -93,7 +111,7 @@ jobs:
           node scripts/cf-deploy.mjs "${ARGS[@]}"
 
       - name: Verify deployed /api/health
-        if: ${{ !inputs.dry_run && vars.CLOUDFLARE_DEPLOY_URL != '' }}
+        if: ${{ steps.mode.outputs.dry_run != 'true' && vars.CLOUDFLARE_DEPLOY_URL != '' }}
         env:
           DEPLOY_URL: ${{ vars.CLOUDFLARE_DEPLOY_URL }}
         run: |
