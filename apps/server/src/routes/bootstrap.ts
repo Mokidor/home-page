@@ -26,7 +26,7 @@ import {
 
 import type { AppDeps, AppEnv } from "../app";
 import { computeBootstrapEtag } from "../lib/etag";
-import { excludeTmpImportTree } from "../lib/tmp-import";
+import { excludeReservedTree } from "../lib/tmp-import";
 import { isInitialized } from "./auth";
 
 /** Server-only settings keys never exposed in bootstrap (admin or guest). */
@@ -235,12 +235,9 @@ export function bootstrapRoutes(deps: AppDeps): Hono<AppEnv> {
         isInitialized(deps.db),
       ]);
 
-    // Reserved `tmp-import-*` pages are never rendered, for admin or guest:
-    // they can only exist as leftovers of an interrupted staged import written
-    // by an older build (routes/import.ts no longer stages renamed slugs).
-    // Filtering here — not only in export — keeps such an intermediate state
-    // invisible to users instead of surfacing it as real navigation data.
-    const visibleTree = excludeTmpImportTree({
+    // Reserved `tmp-import-*` pages and the hidden vault page (`beacon-vault-hidden`)
+    // are excluded from normal bootstrap payloads for both admin and guest.
+    const visibleTree = excludeReservedTree({
       pages: pageRows.map(mapPage),
       groups: groupRows.map(mapGroup),
       links: linkRows.map(mapLink),

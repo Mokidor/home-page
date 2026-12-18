@@ -4,6 +4,8 @@ export { ErrorCode, type ApiError } from "./errors";
 // Common field schemas & helpers
 export {
   colorSchemeSchema,
+  DEFAULT_VAULT_GROUP_NAME,
+  DEFAULT_VAULT_PASSPHRASE,
   generateSlugFromName,
   httpUrlSchema,
   idSchema,
@@ -17,6 +19,7 @@ export {
   reorderKindSchema,
   slugSchema,
   TMP_IMPORT_SLUG_PREFIX,
+  VAULT_PAGE_SLUG,
   suggestKindSchema,
   themePresetIdSchema,
   timestampSchema,
@@ -90,6 +93,7 @@ export {
 } from "./schemas/settings.schema";
 
 export * from "./schemas/weather.schema";
+export * from "./schemas/vault.schema";
 
 // Wallpaper
 export {

@@ -24,7 +24,7 @@ import {
 } from "@beacon/shared";
 
 import type { AppDeps, AppEnv } from "../app";
-import { excludeTmpImportTree } from "../lib/tmp-import";
+import { excludeReservedTree } from "../lib/tmp-import";
 import { requireAdmin } from "../middleware/auth";
 
 /** Server-only settings keys excluded from export. */
@@ -56,13 +56,13 @@ export function exportRoutes(deps: AppDeps): Hono<AppEnv> {
       db.select().from(links).orderBy(asc(links.position)),
     ]);
 
-    // Exclude tmp-import-* pages and their descendants (same filter bootstrap
-    // applies, so export and the rendered site can never disagree).
+    // Exclude tmp-import-* pages and the hidden vault page (same filter
+    // bootstrap applies, so export and the rendered site never disagree).
     let {
       pages: filteredPages,
       groups: filteredGroups,
       links: filteredLinks,
-    } = excludeTmpImportTree({
+    } = excludeReservedTree({
       pages: pageRows,
       groups: groupRows,
       links: linkRows,

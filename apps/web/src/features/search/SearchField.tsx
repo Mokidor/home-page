@@ -21,6 +21,7 @@ import {
   resolveEngineId,
   writeStoredEngineId,
 } from "./engine-storage";
+import { useVaultStore } from "../vault/vault-store";
 
 const SEARCH_ICON_SIZE = 24;
 
@@ -53,6 +54,12 @@ export function SearchField({ engines: enginesProp }: SearchFieldProps) {
   const [switching, setSwitching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // Load non-secret hidden-vault passphrase digest once bootstrap succeeds so
+  // passphrase submits are recognized synchronously without delaying searches.
+  useEffect(() => {
+    if (data) void useVaultStore.getState().loadMeta();
+  }, [data]);
 
   // Warm every engine's icon once the list is known, so switching engines swaps
   // the search-field icon instantly instead of waiting on the fallback chain.
@@ -95,7 +102,19 @@ export function SearchField({ engines: enginesProp }: SearchFieldProps) {
   const runSearch = useCallback(
     (text: string, newTab: boolean) => {
       const trimmed = text.trim();
-      if (!trimmed || !currentEngine || engines.length === 0) return;
+      if (!trimmed) return;
+
+      // Secret passphrase opens the hidden group without triggering any search.
+      const vault = useVaultStore.getState();
+      if (vault.matchesPassphrase(trimmed)) {
+        setQuery("");
+        setSwitching(false);
+        inputRef.current?.blur();
+        void vault.unlock(trimmed);
+        return;
+      }
+
+      if (!currentEngine || engines.length === 0) return;
 
       const { engine, query: q } = parseBang(trimmed, engines, currentEngine);
       const url = buildSearchUrl(engine.urlTemplate, q);

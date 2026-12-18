@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, type ReactNode } from "react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
 import { Orbit } from "lucide-react";
 import type { Group, Link } from "@beacon/shared";
@@ -23,7 +23,14 @@ import { GroupDragList } from "../features/edit/GroupDragList";
 import { GroupSection } from "../features/groups/GroupSection";
 import { SearchField } from "../features/search/SearchField";
 import { PageTabs } from "../features/tabs/PageTabs";
+import { useVaultStore } from "../features/vault/vault-store";
 import { useUiStore } from "../hooks/useUiStore";
+
+const HiddenGroupSection = lazy(() =>
+  import("../features/vault/HiddenGroupSection").then((m) => ({
+    default: m.HiddenGroupSection,
+  })),
+);
 
 /**
  * Active page route `/p/:slug` (design.md §2 routes).
@@ -37,6 +44,7 @@ export function PageRoute({ actions }: { actions?: ReactNode } = {}) {
   const setActivePageSlug = useUiStore((s) => s.setActivePageSlug);
   const editMode = useUiStore((s) => s.editMode);
   const editDragTarget = useUiStore((s) => s.editDragTarget);
+  const vaultVisible = useVaultStore((s) => s.unlocked || s.loading);
   const { data, isError, refetch } = useBootstrapQuery();
   const authenticated = Boolean(data?.authenticated);
   const t = useT();
@@ -229,6 +237,15 @@ export function PageRoute({ actions }: { actions?: ReactNode } = {}) {
 
       <div className="hp-page-body">
         <div className="hp-content-below-search">
+          {vaultVisible ? (
+            <Suspense fallback={null}>
+              <HiddenGroupSection
+                authenticated={authenticated}
+                editMode={editMode}
+              />
+            </Suspense>
+          ) : null}
+
           {slugMissing ? (
             <p className="hp-slug-missing" role="status">
               {t("page.slugMissing", {

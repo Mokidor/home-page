@@ -43,6 +43,7 @@ import "./settings-panel.css";
 import { DataSection } from "./DataSection";
 import { WallpaperSection } from "./WallpaperSection";
 import { WeatherSettingsSection } from "./WeatherSettingsSection";
+import { VaultSettingsSection } from "./VaultSettingsSection";
 import { CssSection } from "../theme/CssSection";
 import { CardSizeSettingsSection } from "../cards/CardSizeControl";
 
@@ -442,6 +443,9 @@ export function SettingsPanel({
 
           {/* --- Weather API --- */}
           <WeatherSettingsSection />
+
+          {/* --- Hidden group vault --- */}
+          <VaultSettingsSection />
 
           {/* --- Custom CSS --- */}
           <CssSection />

@@ -59,6 +59,7 @@ import {
   ErrorCode,
   IMPORT_SOFT_LIMITS,
   SETTINGS_WRITABLE_KEY_SET,
+  VAULT_PAGE_SLUG,
   importRequestSchema,
   normalizeEngineDefaults,
   settingsValueSchemas,
@@ -415,9 +416,27 @@ export function importRoutes(deps: AppDeps): Hono<AppEnv> {
       const ts = now();
 
       // Read-only phase: delete targets (KD-14 explicit id lists) + pk bases.
-      const existingPages = await db.select({ id: pages.id }).from(pages);
-      const existingGroups = await db.select({ id: groups.id }).from(groups);
-      const existingLinks = await db.select({ id: links.id }).from(links);
+      const existingPages = await db
+        .select({ id: pages.id, slug: pages.slug })
+        .from(pages);
+      const existingGroups = await db
+        .select({ id: groups.id, pageId: groups.pageId })
+        .from(groups);
+      const existingLinks = await db
+        .select({ id: links.id, groupId: links.groupId })
+        .from(links);
+
+      const vaultPageIds = new Set(
+        existingPages.filter((p) => p.slug === VAULT_PAGE_SLUG).map((p) => p.id)
+      );
+      const vaultGroupIds = new Set(
+        existingGroups
+          .filter((g) => vaultPageIds.has(g.pageId))
+          .map((g) => g.id)
+      );
+      const deletablePages = existingPages.filter((p) => !vaultPageIds.has(p.id));
+      const deletableGroups = existingGroups.filter((g) => !vaultGroupIds.has(g.id));
+      const deletableLinks = existingLinks.filter((l) => !vaultGroupIds.has(l.groupId));
 
       // A single batch cannot read `.returning()` of its own earlier
       // statements, so file id -> db id remapping is computed up front from
@@ -480,19 +499,19 @@ export function importRoutes(deps: AppDeps): Hono<AppEnv> {
 
       // Deletes first (links -> groups -> pages); CASCADE stays belt-and-braces.
       for (const chunk of chunkByParamLimit(
-        existingLinks.map((l) => l.id),
+        deletableLinks.map((l) => l.id),
         1
       )) {
         plan.push(db.delete(links).where(inArray(links.id, chunk)));
       }
       for (const chunk of chunkByParamLimit(
-        existingGroups.map((g) => g.id),
+        deletableGroups.map((g) => g.id),
         1
       )) {
         plan.push(db.delete(groups).where(inArray(groups.id, chunk)));
       }
       for (const chunk of chunkByParamLimit(
-        existingPages.map((p) => p.id),
+        deletablePages.map((p) => p.id),
         1
       )) {
         plan.push(db.delete(pages).where(inArray(pages.id, chunk)));

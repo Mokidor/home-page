@@ -16,6 +16,7 @@ import {
   generateSlugFromName,
   pageResponseSchema,
   TMP_IMPORT_SLUG_PREFIX,
+  VAULT_PAGE_SLUG,
   updatePageSchema,
   type Page,
 } from "@beacon/shared";
@@ -217,11 +218,21 @@ export function pagesRoutes(deps: AppDeps): Hono<AppEnv> {
     // Check the last-page invariant at write time. Both FK edges have
     // ON DELETE CASCADE, so the statement stays constant-size for large pages.
     const otherPage = deps.db.select({ id: pages.id }).from(pages).where(
-      and(ne(pages.id, id), notLike(pages.slug, `${TMP_IMPORT_SLUG_PREFIX}%`))
+      and(
+        ne(pages.id, id),
+        notLike(pages.slug, `${TMP_IMPORT_SLUG_PREFIX}%`),
+        ne(pages.slug, VAULT_PAGE_SLUG),
+      )
     );
     const [deleted] = await deps.db.batch([
       deps.db.delete(pages)
-        .where(and(eq(pages.id, id), exists(otherPage)))
+        .where(
+          and(
+            eq(pages.id, id),
+            ne(pages.slug, VAULT_PAGE_SLUG),
+            exists(otherPage),
+          )
+        )
         .returning({ id: pages.id }),
     ]);
     if (!deleted.length) {

@@ -46,9 +46,20 @@ export const timestampSchema = z.number().int().nonnegative();
 /** Older imports used this prefix for staging pages hidden from every reader. */
 export const TMP_IMPORT_SLUG_PREFIX = "tmp-import-";
 
+/** Reserved page slug backing the passphrase-unlocked hidden group vault. */
+export const VAULT_PAGE_SLUG = "beacon-vault-hidden";
+
+/** Default search-box passphrase to open the hidden group when unconfigured. */
+export const DEFAULT_VAULT_PASSPHRASE = "888";
+
+/** Default display title of the hidden group. */
+export const DEFAULT_VAULT_GROUP_NAME = "私密分组";
+
 export function generateSlugFromName(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  if (slug.startsWith(TMP_IMPORT_SLUG_PREFIX)) return `page-${slug}`;
+  if (slug.startsWith(TMP_IMPORT_SLUG_PREFIX) || slug === VAULT_PAGE_SLUG) {
+    return `page-${slug}`;
+  }
   return slug || "page";
 }
 
@@ -61,6 +72,9 @@ export const slugSchema = z
   })
   .refine((slug) => !slug.startsWith(TMP_IMPORT_SLUG_PREFIX), {
     message: "The tmp-import- prefix is reserved",
+  })
+  .refine((slug) => slug !== VAULT_PAGE_SLUG, {
+    message: "The beacon-vault-hidden slug is reserved",
   });
 
 export const linkSizeSchema = z.enum(["1x", "2x"]);

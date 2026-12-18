@@ -57,6 +57,9 @@ export const SERVER_SETTINGS_KEYS = {
   WEATHER_QWEATHER_HOST: "weather_qweather_host",
   WEATHER_OPENWEATHER_KEY: "weather_openweather_key",
   WEATHER_DEFAULT_PROVIDER: "weather_default_provider",
+  VAULT_PASSPHRASE: "vault_passphrase",
+  VAULT_ENABLED: "vault_enabled",
+  VAULT_GROUP_NAME: "vault_group_name",
 } as const;
 
 export const guestSettingsKeySchema = z.enum(GUEST_SETTINGS_KEYS);
