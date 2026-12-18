@@ -30,6 +30,7 @@ import { pagesRoutes } from "./routes/pages";
 import { reorderRoutes } from "./routes/reorder";
 import { settingsRoutes } from "./routes/settings";
 import { themeRoutes } from "./routes/theme";
+import { vaultRoutes } from "./routes/vault";
 import { wallpaperRoutes } from "./routes/wallpaper";
 import { weatherRoutes } from "./routes/weather";
 
@@ -98,6 +99,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route("/api/reorder", reorderRoutes(deps));
   app.route("/api/settings", settingsRoutes(deps));
   app.route("/api/theme", themeRoutes(deps));
+  app.route("/api/vault", vaultRoutes(deps));
   app.route("/api/wallpaper", wallpaperRoutes(deps));
   app.route("/api/weather", weatherRoutes(deps));
   app.route("/api/icon", iconRoutes(deps));

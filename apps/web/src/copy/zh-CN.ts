@@ -301,6 +301,35 @@ export const zhCN = {
   "css.errorBraces": "花括号不匹配，请检查 { 与 } 是否成对",
   "css.errorFileTooLarge": "文件过大（上限 512 KB）",
   "css.errorFileRead": "文件读取失败",
+
+  // Hidden group vault
+  "vault.badge": "隐藏分组",
+  "vault.count": "{n} 个网址",
+  "vault.addLink": "添加网址",
+  "vault.manage": "管理",
+  "vault.doneManage": "完成管理",
+  "vault.lock": "锁定隐藏",
+  "vault.emptyAdmin": "隐藏分组中还没有网址，点击下方按钮即可添加。",
+  "vault.emptyGuest": "隐藏分组中还没有网址，登录管理员后即可添加与管理。",
+  "vault.loading": "正在打开隐藏分组…",
+
+  // Settings: Hidden group vault
+  "settings.vault": "隐藏分组入口",
+  "settings.vault.enable": "启用搜索框口令入口",
+  "settings.vault.statusCustom": "已自定义口令",
+  "settings.vault.statusDefault": "默认口令 (888)",
+  "settings.vault.linkCount": "已收录 {n} 个网址",
+  "settings.vault.groupName": "隐藏分组名称",
+  "settings.vault.groupNamePlaceholder": "私密分组",
+  "settings.vault.passphrase": "开启口令",
+  "settings.vault.passphrasePlaceholder": "留空保持当前口令（默认 888）",
+  "settings.vault.save": "保存设置",
+  "settings.vault.resetPassphrase": "恢复默认口令 (888)",
+  "settings.vault.saved": "隐藏分组设置已保存",
+  "settings.vault.resetDone": "已恢复默认口令 (888)",
+  "settings.vault.groupNameRequired": "请填写隐藏分组名称",
+  "settings.vault.hint":
+    "在首页搜索框输入口令后按回车或点击搜索图标，不会触发搜索引擎，直接打开隐藏分组。口令仅保存在服务端。",
 } as const;
 
 export type CopyKey = keyof typeof zhCN;

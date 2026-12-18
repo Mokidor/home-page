@@ -52,6 +52,9 @@ export type SettingsWritableKey = (typeof SETTINGS_WRITABLE_KEYS)[number];
 export const SERVER_SETTINGS_KEYS = {
   ADMIN_PASSWORD_HASH: "admin_password_hash",
   ADMIN_PASSWORD_SALT: "admin_password_salt",
+  VAULT_PASSPHRASE: "vault_passphrase",
+  VAULT_ENABLED: "vault_enabled",
+  VAULT_GROUP_NAME: "vault_group_name",
 } as const;
 
 export const guestSettingsKeySchema = z.enum(GUEST_SETTINGS_KEYS);

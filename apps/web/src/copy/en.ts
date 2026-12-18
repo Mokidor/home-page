@@ -309,6 +309,35 @@ export const en: Record<CopyKey, string> = {
   "css.errorBraces": "Unbalanced braces — check that every { has a matching }",
   "css.errorFileTooLarge": "File too large (512 KB max)",
   "css.errorFileRead": "Could not read the file",
+
+  // Hidden group vault
+  "vault.badge": "Hidden group",
+  "vault.count": "{n} links",
+  "vault.addLink": "Add link",
+  "vault.manage": "Manage",
+  "vault.doneManage": "Done",
+  "vault.lock": "Lock & hide",
+  "vault.emptyAdmin": "No links in this hidden group yet. Add one below.",
+  "vault.emptyGuest": "No links in this hidden group yet. Sign in as admin to manage links.",
+  "vault.loading": "Opening hidden group…",
+
+  // Settings: Hidden group vault
+  "settings.vault": "Hidden Group Entry",
+  "settings.vault.enable": "Enable search-bar passphrase entry",
+  "settings.vault.statusCustom": "Custom passphrase",
+  "settings.vault.statusDefault": "Default passphrase (888)",
+  "settings.vault.linkCount": "{n} links saved",
+  "settings.vault.groupName": "Hidden group name",
+  "settings.vault.groupNamePlaceholder": "Private group",
+  "settings.vault.passphrase": "Unlock passphrase",
+  "settings.vault.passphrasePlaceholder": "Leave blank to keep current (default 888)",
+  "settings.vault.save": "Save settings",
+  "settings.vault.resetPassphrase": "Reset to default (888)",
+  "settings.vault.saved": "Hidden group settings saved",
+  "settings.vault.resetDone": "Reset to default passphrase (888)",
+  "settings.vault.groupNameRequired": "Please enter a hidden group name",
+  "settings.vault.hint":
+    "Enter the passphrase in the home search bar and press Enter or click the search button to open the hidden group without searching. Stored server-side only.",
 };
 
 export default en;

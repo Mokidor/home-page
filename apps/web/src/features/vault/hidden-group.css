@@ -1,0 +1,120 @@
+/* Passphrase-unlocked hidden group spotlight panel (tokenized via --hp-*). */
+
+.hp-vault-panel {
+  margin-bottom: 28px;
+  padding: 20px 22px 24px;
+  border-radius: calc(var(--hp-radius) + 6px);
+  border: 1px solid var(--hp-control-border-strong);
+  background: color-mix(in srgb, var(--hp-panel-bg) 82%, transparent);
+  backdrop-filter: blur(var(--hp-blur, 18px)) saturate(1.2);
+  -webkit-backdrop-filter: blur(var(--hp-blur, 18px)) saturate(1.2);
+  box-shadow:
+    0 18px 42px -18px var(--hp-scrim),
+    inset 0 1px 0 var(--hp-control-border);
+  animation: hp-vault-reveal 300ms var(--hp-ease) both;
+}
+
+@keyframes hp-vault-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hp-vault-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--hp-control-border);
+}
+
+.hp-vault-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hp-vault-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hp-accent);
+  background: color-mix(in srgb, var(--hp-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--hp-accent) 32%, transparent);
+  flex-shrink: 0;
+}
+
+.hp-vault-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--hp-text);
+  letter-spacing: 0.01em;
+}
+
+.hp-vault-badge {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  color: var(--hp-accent);
+  background: color-mix(in srgb, var(--hp-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--hp-accent) 28%, transparent);
+}
+
+.hp-vault-count {
+  font-size: 12px;
+  color: var(--hp-text-muted);
+}
+
+.hp-vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hp-vault-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hp-vault-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 26px 16px;
+  text-align: center;
+  border-radius: var(--hp-radius);
+  border: 1px dashed var(--hp-control-border-strong);
+  background: var(--hp-control-bg);
+}
+
+.hp-vault-empty-text {
+  margin: 0;
+  font-size: 14px;
+  color: var(--hp-text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hp-vault-panel {
+    animation: none;
+  }
+}
