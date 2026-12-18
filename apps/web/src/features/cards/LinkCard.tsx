@@ -129,11 +129,11 @@ export function siteArt(url: string) {
   }
 }
 
-function imageSources(link: Link): string[] {
+function imageSources(link: Link, faviconSize?: number): string[] {
   if (link.iconType === "custom" && link.iconValue) return [link.iconValue];
   if (link.iconType !== "favicon") return [];
   try {
-    return deriveFaviconSources(link.url);
+    return deriveFaviconSources(link.url, faviconSize);
   } catch {
     return [];
   }
@@ -144,18 +144,24 @@ export function CardIcon({
   link,
   fallback,
   iconSize = 20,
+  faviconSize,
   className,
 }: {
   link: Link;
   fallback?: LucideIcon;
   iconSize?: number;
+  faviconSize?: number;
   className?: string;
 }) {
   const [index, setIndex] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  const sources = useMemo(() => imageSources(link), [link.iconType, link.iconValue, link.url]);
+  const sources = useMemo(
+    () => imageSources(link, faviconSize),
+    [link.iconType, link.iconValue, link.url, faviconSize],
+  );
   const src = sources[index];
   const Icon = link.iconType === "lucide" ? resolveLucideIcon(link.iconValue) : fallback;
+  const imgDim = faviconSize && faviconSize >= 128 ? 128 : iconSize >= 32 ? 64 : 32;
 
   return (
     <span
@@ -179,8 +185,8 @@ export function CardIcon({
           loading="lazy"
           decoding="async"
           draggable={false}
-          width={iconSize >= 32 ? 64 : 32}
-          height={iconSize >= 32 ? 64 : 32}
+          width={imgDim}
+          height={imgDim}
           onLoad={() => setLoaded(true)}
           onError={() => {
             setLoaded(false);

@@ -2,36 +2,28 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { Cloud, CloudFog, CloudLightning, CloudRain, CloudSun, Moon, Snowflake, Sun } from "lucide-react";
-import { z } from "zod";
-import {
-  weatherKindSchema, weatherPlaceSchema, weatherProviderSchema,
-  type WeatherKind, type WeatherNow, type WeatherProvider,
+import type {
+  WeatherKind,
+  WeatherNow,
+  WeatherProvider,
+  WeatherProvidersResponse,
 } from "@beacon/shared";
 import { apiClient } from "../../api/client";
 import { useT } from "../../copy";
 import { lucideIconProps, type LucideSize } from "../../lib/lucide";
 import { useUiStore } from "../../hooks/useUiStore";
+import {
+  WEATHER_PREFS_EVENT,
+  readWeatherPreferences,
+  writeWeatherPreferences,
+  type WeatherPreferences,
+} from "./weather-prefs";
 import "./weather.css";
+
+export type { WeatherPreferences };
 
 const WeatherPanel = lazy(() => import("./WeatherPanel"));
 const Effects = lazy(() => import("./WeatherEffects").then(m => ({ default: m.WeatherEffects })));
-
-const KEY = "beacon.weather.v1";
-const prefsSchema = z.object({
-  place: weatherPlaceSchema,
-  provider: weatherProviderSchema,
-  effect: z.union([z.literal("auto"), z.literal("off"), weatherKindSchema]),
-});
-export type WeatherPreferences = z.infer<typeof prefsSchema>;
-
-function readPreferences(): WeatherPreferences {
-  try {
-    return prefsSchema.parse(JSON.parse(localStorage.getItem(KEY) ?? "null"));
-  } catch {
-    // No implicit geolocation. The default is just a city, not a GPS fix.
-    return { place: { name: "香港", area: "", lat: 22.28, lon: 114.16 }, provider: "open-meteo", effect: "auto" };
-  }
-}
 
 export function WeatherIcon({ kind, isDay, size = 20 }: {
   kind?: WeatherKind; isDay?: boolean; size?: LucideSize;
@@ -44,27 +36,58 @@ export function WeatherIcon({ kind, isDay, size = 20 }: {
 }
 
 export function WeatherWidget() {
-  const [preferences, setPreferences] = useState(readPreferences);
+  const [preferences, setPreferences] = useState(readWeatherPreferences);
   const [open, setOpen] = useState(false);
-  const { provider, effect, place } = preferences;
+  const { provider, effect, place, providerPinned } = preferences;
   const { lat, lon } = place;
   const locale = useUiStore(s => s.locale);
   const t = useT();
+
+  const { data: providersMeta } = useQuery({
+    queryKey: ["weather-providers"],
+    queryFn: ({ signal }) =>
+      apiClient.get<WeatherProvidersResponse>("/api/weather/providers", { signal }),
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  // Follow the server's configured default provider (Caiyun by default when
+  // configured) unless the user explicitly pinned another available source.
+  const effectiveProvider: WeatherProvider = (() => {
+    if (!providersMeta) return provider;
+    if (providerPinned && providersMeta.providers.includes(provider)) {
+      return provider;
+    }
+    return providersMeta.defaultProvider;
+  })();
+
   const { data, isError, isFetching, refetch } = useQuery({
-    queryKey: ["weather", provider, lat, lon],
+    queryKey: ["weather", effectiveProvider, lat, lon],
     queryFn: ({ signal }) => apiClient.get<{ weather: WeatherNow; providers: WeatherProvider[] }>(
-      `/api/weather/current?provider=${provider}&lat=${lat}&lon=${lon}`, { signal },
+      `/api/weather/current?provider=${effectiveProvider}&lat=${lat}&lon=${lon}`, { signal },
     ),
     staleTime: 10 * 60_000, refetchInterval: 15 * 60_000, refetchOnWindowFocus: true, retry: 1,
   });
+
+  // Sync live changes written from SettingsPanel.
+  useEffect(() => {
+    const onPrefs = () => setPreferences(readWeatherPreferences());
+    window.addEventListener(WEATHER_PREFS_EVENT, onPrefs);
+    return () => window.removeEventListener(WEATHER_PREFS_EVENT, onPrefs);
+  }, []);
+
   const now = data?.weather;
   const kind = effect === "auto" ? now?.kind : effect;
   const name = place.name === "香港" && locale === "en" ? "Hong Kong" : place.name;
   const [layer, setLayer] = useState<Element | null>(null);
   useEffect(() => { setLayer(document.querySelector(".hp-sky")); }, []);
   const update = (next: WeatherPreferences) => {
-    setPreferences(next);
-    try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* session only */ }
+    const withPin: WeatherPreferences = {
+      ...next,
+      providerPinned: next.provider !== preferences.provider ? true : next.providerPinned,
+    };
+    setPreferences(withPin);
+    writeWeatherPreferences(withPin);
   };
 
   return (
@@ -76,9 +99,16 @@ export function WeatherWidget() {
         <span>{name}</span>
       </button>
       {open && <Suspense fallback={null}>
-        <WeatherPanel preferences={preferences} onChange={update} onClose={() => setOpen(false)}
-          weather={now} providers={data?.providers} isError={isError} pending={isFetching}
-          onRetry={() => void refetch()} />
+        <WeatherPanel
+          preferences={{ ...preferences, provider: effectiveProvider }}
+          onChange={update}
+          onClose={() => setOpen(false)}
+          weather={now}
+          providers={data?.providers ?? providersMeta?.providers}
+          isError={isError}
+          pending={isFetching}
+          onRetry={() => void refetch()}
+        />
       </Suspense>}
       {layer && kind && kind !== "off" && createPortal(
         <Suspense fallback={null}>

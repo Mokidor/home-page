@@ -67,6 +67,60 @@ const ICON_UPSTREAMS: ReadonlyArray<(domain: string, sz: number) => string> = [
     `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${sz}`,
 ];
 
+/**
+ * High-resolution icon candidates used when the client requests sz >= 128
+ * (for example the enlarged card showcase). Ordered with HD sources first so
+ * tiny 16x16/32x32 /favicon.ico files do not out-race crisp 128-256px PNGs.
+ */
+const HD_ICON_UPSTREAMS: ReadonlyArray<(domain: string, sz: number) => string> = [
+  (domain, sz) =>
+    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${sz}`,
+  (domain) => `https://${domain}/apple-touch-icon.png`,
+  (domain) => `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`,
+  (domain) => `https://${domain}/favicon.ico`,
+];
+
+/** Estimate icon sharpness score so HD requests prefer crisp PNG/SVG over tiny ICOs. */
+function estimateIconSharpness(icon: CachedIcon): number {
+  if (icon.contentType.includes("svg")) return 10_000;
+  const bytes = new Uint8Array(icon.body);
+  // PNG signature + IHDR width (big-endian uint32 at offset 16).
+  if (
+    bytes.byteLength >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const view = new DataView(icon.body, 0, 24);
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    const dim = Math.min(width, height);
+    if (dim > 0 && dim <= 4096) return dim * 10 + Math.min(bytes.byteLength / 1024, 9);
+  }
+  // ICO container: scan directory entries for the largest icon frame dimension.
+  if (
+    bytes.byteLength >= 22 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x00 &&
+    bytes[2] === 0x01 &&
+    bytes[3] === 0x00
+  ) {
+    const view = new DataView(icon.body);
+    const count = Math.min(view.getUint16(4, true), 16);
+    let maxDim = 0;
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 16;
+      if (off + 2 > bytes.byteLength) break;
+      const w = bytes[off] === 0 ? 256 : bytes[off]!;
+      const h = bytes[off + 1] === 0 ? 256 : bytes[off + 1]!;
+      maxDim = Math.max(maxDim, Math.min(w, h));
+    }
+    if (maxDim > 0) return maxDim * 10;
+  }
+  return Math.min(bytes.byteLength / 64, 320);
+}
+
 const MAX_ICON_BYTES = 256 * 1024;
 /** Per-attempt budget. Generous for a CDN, short enough to not stall a page. */
 const FETCH_TIMEOUT_MS = 1500;
@@ -252,14 +306,31 @@ export function iconRoutes(
       }
     };
 
-    // Race them: latency is the FASTEST success, not the sum of the failures.
     let hit: CachedIcon | null = null;
-    try {
-      hit = await Promise.any(
-        ICON_UPSTREAMS.map((build) => tryUpstream(build(domain, sz))),
+    if (sz >= 128) {
+      // High-res request: evaluate candidates in parallel and pick the sharpest
+      // available icon (PNG/SVG/apple-touch-icon) instead of a blurry 16px ICO.
+      const settled = await Promise.allSettled(
+        HD_ICON_UPSTREAMS.map((build) => tryUpstream(build(domain, sz))),
       );
-    } catch {
-      hit = null; // every upstream rejected
+      let bestScore = -1;
+      for (const result of settled) {
+        if (result.status !== "fulfilled") continue;
+        const score = estimateIconSharpness(result.value);
+        if (score > bestScore) {
+          bestScore = score;
+          hit = result.value;
+        }
+      }
+    } else {
+      // Standard grid size: race for lowest latency.
+      try {
+        hit = await Promise.any(
+          ICON_UPSTREAMS.map((build) => tryUpstream(build(domain, sz))),
+        );
+      } catch {
+        hit = null; // every upstream rejected
+      }
     }
 
     cacheSet(cacheKey, hit, now);

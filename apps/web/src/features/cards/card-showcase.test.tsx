@@ -232,6 +232,11 @@ describe("360-flip card showcase & card size interactions", () => {
       ".hp-showcase-card",
     )!;
     expect(showcase).toBeTruthy();
+    expect(ENTER_DURATION_MS).toBeGreaterThanOrEqual(900);
+    expect(document.body.querySelector(".hp-showcase-flight .hp-showcase-spin")).toBeTruthy();
+    expect(
+      showcase.querySelector<HTMLImageElement>(".hp-showcase-icon img")?.getAttribute("src"),
+    ).toContain("sz=256");
     expect(showcase.dataset.rarity).toBe("UR");
     expect(showcase.dataset.phase).toBe("entering");
     expect(card.dataset.showcased).toBe("true");

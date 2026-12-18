@@ -244,4 +244,47 @@ describe("weather validation and failures", () => {
       vi.useRealTimers();
     }
   });
+
+  it("supports QWeather with X-QW-Api-Key header and maps QWeather icon codes", async () => {
+    const qweatherBody = {
+      code: "200",
+      now: {
+        obsTime: "2026-01-01T08:00+08:00",
+        temp: "18",
+        feelsLike: "17",
+        icon: "305",
+        windSpeed: "14",
+        humidity: "80",
+      },
+    };
+    const upstream = vi.fn(async () => Response.json(qweatherBody));
+    const app = routes(upstream, { qweatherKey: "qw-secret-key" });
+    const response = await app.request(`/current?${point}&provider=qweather`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      providers: ["open-meteo", "qweather"],
+      weather: {
+        provider: "qweather",
+        kind: "rain",
+        isDay: true,
+        observedAt: Date.parse("2026-01-01T08:00+08:00"),
+        temperature: 18,
+        feelsLike: 17,
+        humidity: 80,
+        windKmh: 14,
+      },
+    });
+    const init = (upstream.mock.calls[0] as unknown[])[1] as RequestInit | undefined;
+    expect((init?.headers as Record<string, string> | undefined)?.["X-QW-Api-Key"]).toBe("qw-secret-key");
+  });
+
+  it("reports Caiyun as defaultProvider on /providers whenever Caiyun token is configured", async () => {
+    const app = routes(vi.fn(), keys);
+    const res = await app.request("/providers");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      defaultProvider: "caiyun",
+      providers: ["open-meteo", "caiyun", "openweather"],
+    });
+  });
 });

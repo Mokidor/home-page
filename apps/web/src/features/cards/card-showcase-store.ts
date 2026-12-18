@@ -47,8 +47,8 @@ export interface FlightVars {
 
 export const HOVER_INTENT_MS = 140;
 export const SWITCH_INTENT_MS = 110;
-export const ENTER_DURATION_MS = 600;
-export const EXIT_DURATION_MS = 300;
+export const ENTER_DURATION_MS = 1050;
+export const EXIT_DURATION_MS = 520;
 export const CORRIDOR_GRACE_MS = 450;
 export const LEAVE_SLOT_GRACE_MS = 160;
 export const LEAVE_SHOWCASE_GRACE_MS = 130;
@@ -145,9 +145,10 @@ export function canShowcaseInViewport(): boolean {
 
 function readViewport(): { vw: number; vh: number } {
   if (typeof window === "undefined") return { vw: 1280, vh: 800 };
+  const docEl = typeof document !== "undefined" ? document.documentElement : null;
   return {
-    vw: window.innerWidth || 1280,
-    vh: window.innerHeight || 800,
+    vw: docEl?.clientWidth || window.innerWidth || 1280,
+    vh: docEl?.clientHeight || window.innerHeight || 800,
   };
 }
 

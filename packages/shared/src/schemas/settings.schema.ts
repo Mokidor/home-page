@@ -52,6 +52,11 @@ export type SettingsWritableKey = (typeof SETTINGS_WRITABLE_KEYS)[number];
 export const SERVER_SETTINGS_KEYS = {
   ADMIN_PASSWORD_HASH: "admin_password_hash",
   ADMIN_PASSWORD_SALT: "admin_password_salt",
+  WEATHER_CAIYUN_TOKEN: "weather_caiyun_token",
+  WEATHER_QWEATHER_KEY: "weather_qweather_key",
+  WEATHER_QWEATHER_HOST: "weather_qweather_host",
+  WEATHER_OPENWEATHER_KEY: "weather_openweather_key",
+  WEATHER_DEFAULT_PROVIDER: "weather_default_provider",
 } as const;
 
 export const guestSettingsKeySchema = z.enum(GUEST_SETTINGS_KEYS);
