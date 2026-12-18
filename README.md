@@ -59,7 +59,7 @@ pnpm cf:dev
 # Default dry-run preview (no remote D1 or Worker mutations)
 pnpm cf:deploy
 
-# Execute remote deploy (validates AUTH_PEPPER before any remote D1 write)
+# Execute remote deploy (preflights AUTH_PEPPER, migrates D1, publishes code+secrets together via --secrets-file, and verifies /api/health)
 pnpm cf:deploy --apply --create-db --sync-secrets
 ```
 

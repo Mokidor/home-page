@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   PLACEHOLDER_D1_ID,
   buildResolvedWranglerConfig,
+  buildSecretsFileJson,
   collectSecretsToSync,
   hasRemoteSecret,
   isPlaceholderAuthPepper,
@@ -16,8 +18,11 @@ import {
   parseSecretListJson,
   parseWranglerJsonc,
   preflightAuthPepper,
+  resolveDeployedHealthUrl,
   stripJsoncComments,
   validateAuthPepper,
+  verifyDeployedHealth,
+  withTemporarySecretsFile,
 } from "./cf-deploy.mjs";
 import {
   REPO_ROOT,
@@ -174,10 +179,55 @@ describe("cf-deploy helpers", () => {
     ]);
   });
 
+  it("writes 0600 JSON secrets files preserving literal $ and guarantees cleanup", async () => {
+    const secrets: [string, string][] = [
+      ["AUTH_PEPPER", "pepper-with-$LITERAL-${DOLLAR}-12345"],
+      ["OPENWEATHER_API_KEY", "ow-abc"],
+    ];
+    expect(JSON.parse(buildSecretsFileJson(secrets))).toEqual({
+      AUTH_PEPPER: "pepper-with-$LITERAL-${DOLLAR}-12345",
+      OPENWEATHER_API_KEY: "ow-abc",
+    });
+
+    let capturedPath = "";
+    await withTemporarySecretsFile(secrets, async (filePath: string) => {
+      capturedPath = filePath;
+      expect(existsSync(filePath)).toBe(true);
+      if (process.platform !== "win32") {
+        expect(statSync(filePath).mode & 0o777).toBe(0o600);
+      }
+      expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({
+        AUTH_PEPPER: "pepper-with-$LITERAL-${DOLLAR}-12345",
+        OPENWEATHER_API_KEY: "ow-abc",
+      });
+    });
+    expect(existsSync(capturedPath)).toBe(false);
+
+    // Cleanup still runs even if the wrapped deploy command throws.
+    let errPath = "";
+    await expect(
+      withTemporarySecretsFile(secrets, async (filePath: string) => {
+        errPath = filePath;
+        throw new Error("simulated deploy failure");
+      }),
+    ).rejects.toThrow(/simulated deploy failure/);
+    expect(existsSync(errPath)).toBe(false);
+  });
+
+  it("confirms the workspace-locked Wrangler CLI supports deploy --secrets-file", () => {
+    const { cmd, prefixArgs } = resolveWranglerCommand(REPO_ROOT);
+    expect(cmd).toMatch(/wrangler/);
+    const helpRes = spawnSync(cmd, [...prefixArgs, "deploy", "--help"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).toContain("--secrets-file");
+  });
+
   it("preflights AUTH_PEPPER before any remote D1 or Worker write", async () => {
     const checkNeverCalled = vi.fn();
 
-    // 1) --sync-secrets with missing AUTH_PEPPER fails before even probing Cloudflare
     await expect(
       preflightAuthPepper({
         apply: true,
@@ -190,7 +240,6 @@ describe("cf-deploy helpers", () => {
     ).rejects.toThrow(/Missing required AUTH_PEPPER/);
     expect(checkNeverCalled).not.toHaveBeenCalled();
 
-    // 2) Initial deploy without --sync-secrets fails before migrating D1
     await expect(
       preflightAuthPepper({
         apply: true,
@@ -205,7 +254,6 @@ describe("cf-deploy helpers", () => {
       }),
     ).rejects.toThrow(/does not exist yet \(initial deploy\)/);
 
-    // 3) Existing Worker missing AUTH_PEPPER without --sync-secrets fails before migrating D1
     await expect(
       preflightAuthPepper({
         apply: true,
@@ -220,7 +268,6 @@ describe("cf-deploy helpers", () => {
       }),
     ).rejects.toThrow(/does not have secret AUTH_PEPPER configured/);
 
-    // 4) Existing Worker that already has AUTH_PEPPER passes without overwriting secrets
     const existingOk = await preflightAuthPepper({
       apply: true,
       syncSecrets: false,
@@ -235,7 +282,6 @@ describe("cf-deploy helpers", () => {
     expect(existingOk.workerExists).toBe(true);
     expect(existingOk.remoteHasAuthPepper).toBe(true);
 
-    // 5) Initial deploy with --sync-secrets and valid AUTH_PEPPER passes preflight
     const initialOk = await preflightAuthPepper({
       apply: true,
       syncSecrets: true,
@@ -253,14 +299,67 @@ describe("cf-deploy helpers", () => {
     ]);
   });
 
+  it("resolves and verifies mandatory post-deploy /api/health URLs", async () => {
+    expect(
+      resolveDeployedHealthUrl({
+        explicitUrl: "https://nav.example.com/",
+      }),
+    ).toBe("https://nav.example.com/api/health");
+
+    expect(
+      resolveDeployedHealthUrl({
+        deployOutput:
+          "\x1b[32mDeployed beacon-tmp triggers (0.52 sec)\x1b[0m\n  https://beacon-tmp.acct.workers.dev\n",
+      }),
+    ).toBe("https://beacon-tmp.acct.workers.dev/api/health");
+
+    expect(
+      resolveDeployedHealthUrl({
+        deployOutput: "Deployed beacon triggers\n  home.example.org (custom domain)\n",
+      }),
+    ).toBe("https://home.example.org/api/health");
+
+    expect(() => resolveDeployedHealthUrl({ deployOutput: "Uploaded only" })).toThrow(
+      /Mandatory post-deploy \/api\/health check could not determine/,
+    );
+
+    let calls = 0;
+    const mockFetch = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response('{"error":"edge warming"}', { status: 503 });
+      }
+      return new Response('{"status":"ok","schemaVersion":0}', { status: 200 });
+    });
+
+    const ok = await verifyDeployedHealth("https://beacon-tmp.acct.workers.dev/api/health", {
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      maxAttempts: 3,
+      retryDelayMs: 1,
+      sleepImpl: async () => {},
+    });
+    expect(ok.attempts).toBe(2);
+    expect(ok.body).toEqual({ status: "ok", schemaVersion: 0 });
+
+    const brokenFetch = vi.fn(async () =>
+      new Response('{"error":"Server misconfigured"}', { status: 500 }),
+    );
+    await expect(
+      verifyDeployedHealth("https://beacon-tmp.acct.workers.dev/api/health", {
+        fetchImpl: brokenFetch as unknown as typeof fetch,
+        maxAttempts: 2,
+        retryDelayMs: 1,
+        sleepImpl: async () => {},
+      }),
+    ).rejects.toThrow(/Mandatory post-deploy health check failed after 2 attempts/);
+  });
+
   it("defaults CLI to dry-run unless --apply is explicitly passed", () => {
-    // Default invocation -> dry-run only (no remote writes)
     expect(parseDeployArgs([])).toMatchObject({
       dryRun: true,
       apply: false,
     });
 
-    // Explicit --apply -> live deploy
     expect(
       parseDeployArgs([
         "--apply",
@@ -269,6 +368,8 @@ describe("cf-deploy helpers", () => {
         "--sync-secrets",
         "--worker-name",
         "beacon-prod",
+        "--health-url",
+        "https://nav.example.com",
         "--env",
         "production",
       ]),
@@ -279,6 +380,7 @@ describe("cf-deploy helpers", () => {
       createDb: true,
       syncSecrets: true,
       workerName: "beacon-prod",
+      healthUrl: "https://nav.example.com",
       envName: "production",
     });
 
@@ -288,7 +390,7 @@ describe("cf-deploy helpers", () => {
     expect(() => parseDeployArgs(["--bogus"])).toThrow(/Unknown option/);
   });
 
-  it("keeps Deploy-to-Cloudflare buttons pointed at upstream and workflow defaulted to dry-run", () => {
+  it("keeps Deploy-to-Cloudflare buttons pointed at upstream, workflow defaulted to dry-run, and health check mandatory", () => {
     for (const rel of ["README.md", "docs/cloudflare-deploy.md"]) {
       const content = readFileSync(path.join(REPO_ROOT, rel), "utf8");
       const matches = [
@@ -309,6 +411,7 @@ describe("cf-deploy helpers", () => {
     expect(workflow).toMatch(/dry_run:\s*\n(?:\s+.*\n)*?\s+default:\s*true/);
     expect(workflow).toContain("TRIMMED_PEPPER");
     expect(workflow).toContain("--apply");
+    expect(workflow).not.toContain("&& vars.CLOUDFLARE_DEPLOY_URL != ''");
   });
 
   it("resolves workspace wrangler and merges Cloudflare env fallbacks safely", () => {

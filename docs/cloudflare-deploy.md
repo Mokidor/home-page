@@ -64,7 +64,7 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 | Variable | `CLOUDFLARE_WORKER_NAME` | 否 | 自定义 Worker 名称（默认 `beacon`） |
 | Variable | `CLOUDFLARE_D1_NAME` | 否 | 自定义 D1 数据库名称（默认 `beacon`） |
 | Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | 自定义域名（多个用逗号分隔，例如 `nav.example.com`） |
-| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | 部署完成后的访问地址（填写后自动执行 `/api/health` 探活） |
+| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | 覆盖部署后必跑的 `/api/health` 探活地址（留空时自动从 Wrangler 部署输出或自定义域名提取） |
 | Secret | `CAIYUN_WEATHER_TOKEN` | 否 | 可选彩云天气 Token |
 | Secret | `QWEATHER_API_KEY` | 否 | 可选和风天气 API Key |
 | Variable | `QWEATHER_API_HOST` | 否 | 可选和风天气专属 API Host |
@@ -73,8 +73,8 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 
 ### 3. 触发部署
 
-- **手动触发（默认只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。`dry_run` 默认开启（`true`），仅执行本地打包与配置预演，不会修改任何远端 D1 或 Worker；确认就绪后取消勾选 `dry_run` 才会执行真实部署（并在任何远端写入前校验 `CLOUDFLARE_API_TOKEN` 与 `AUTH_PEPPER`）。
-- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动完成前置密钥校验、迁移 D1、同步 Secret 并上线。
+- **手动触发（默认只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。`dry_run` 默认开启（`true`），仅执行本地打包与配置预演，不会修改任何远端 D1 或 Worker；确认就绪后取消勾选 `dry_run` 才会执行真实部署（前置校验密钥、通过 `--secrets-file` 将密钥与代码作为同一版本原子发布，并强制执行 `/api/health` 在线探活）。
+- **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动完成前置密钥校验、迁移 D1、代码与 Secret 原子发布及 `/api/health` 校验。
 
 ---
 
@@ -107,10 +107,10 @@ pnpm cf:dev
 # 默认预演模式（不连网修改任何远端 D1 或 Worker）
 pnpm cf:deploy
 
-# 首次正式部署：先校验 AUTH_PEPPER，再自动查找或创建 D1 数据库、执行远程迁移、部署 Worker 并上传 Secret
+# 首次正式部署：前置校验 AUTH_PEPPER、查找或创建 D1、远程迁移、通过 --secrets-file 将密钥与代码原子发布，并必跑 /api/health 校验
 pnpm cf:deploy --apply --create-db --sync-secrets
 
-# 后续日常更新部署（前置校验远端 Worker 已存在 AUTH_PEPPER Secret，无需重复覆盖密钥）
+# 后续日常更新部署（前置校验远端 Worker 已存在 AUTH_PEPPER，发布后同样必跑 /api/health 校验）
 pnpm cf:deploy --apply
 ```
 

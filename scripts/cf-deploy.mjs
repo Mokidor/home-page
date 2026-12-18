@@ -6,9 +6,16 @@
  *      validates configuration locally — zero remote D1 or Worker mutations.
  *   2. Fail-fast secret preflight: when `--apply` is passed, `AUTH_PEPPER` is
  *      validated BEFORE any remote write (`d1 create`, `d1 migrations apply`,
- *      `wrangler deploy`, or `wrangler secret put`). A missing/short/placeholder
- *      `AUTH_PEPPER` can never leave remote D1 migrated while `/api/*` returns 500.
- *   3. Never dirties tracked `wrangler.jsonc` (writes temporary overrides to
+ *      or `wrangler deploy`).
+ *   3. Atomic code + secret publish: when `--sync-secrets` is enabled, secrets
+ *      are written to an ephemeral `0600` JSON file and uploaded TOGETHER with
+ *      the Worker bundle via `wrangler deploy --secrets-file` (no separate
+ *      post-deploy `wrangler secret put` step that could fail and leave a live
+ *      Worker returning 500 without `AUTH_PEPPER`).
+ *   4. Mandatory post-deploy `/api/health` verification on every `--apply` run,
+ *      proving the live Worker, `AUTH_PEPPER` secret, and D1 `DB` binding all
+ *      respond `200 {"status":"ok"}`.
+ *   5. Never dirties tracked `wrangler.jsonc` (writes temporary overrides to
  *      gitignored `.wrangler/deploy.json`).
  *
  * Usage:
@@ -16,22 +23,33 @@
  *
  * Options:
  *   --dry-run                Bundle Worker and validate config locally (default)
- *   --apply                  Execute remote D1 migrations, Worker deploy, and optional secret sync
+ *   --apply                  Execute remote D1 migrations, atomic Worker+secret deploy, and /api/health check
  *   --skip-build             Skip `pnpm build`
  *   --skip-build-if-present  Skip `pnpm build` when apps/web/dist/index.html already exists
  *   --skip-migrations        Skip `wrangler d1 migrations apply DB --remote`
  *   --create-db              Auto-create the D1 database if no real database_id is found
- *   --sync-secrets           Upload AUTH_PEPPER (and optional weather/origin vars) as secrets
+ *   --sync-secrets           Bundle AUTH_PEPPER (and optional weather/origin vars) via --secrets-file
  *   --worker-name <name>     Override Worker name (or env CLOUDFLARE_WORKER_NAME)
  *   --database-name <name>   Override D1 database name (or env CLOUDFLARE_D1_NAME)
  *   --database-id <uuid>     Override D1 database ID (or env CLOUDFLARE_D1_DATABASE_ID)
  *   --custom-domain <hosts>  Comma-separated custom domain(s) (or env CLOUDFLARE_CUSTOM_DOMAIN)
+ *   --health-url <url>       Explicit Worker URL or /api/health URL (or env CLOUDFLARE_DEPLOY_URL)
  *   --env <name>             Wrangler environment name
  *   --help                   Show this message
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,6 +82,15 @@ const SECRET_KEYS = [
   "ALLOWED_ORIGINS",
   "COOKIE_SECURE",
 ];
+
+// Matches ANSI CSI escape sequences emitted by Wrangler CLI output.
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
+
+/** Remove ANSI color/control codes from CLI output before parsing URLs. */
+export function stripAnsi(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(ANSI_ESCAPE_RE, "");
+}
 
 /**
  * Strip `//` and `/* ... *\/` comments and trailing commas from JSONC text
@@ -338,6 +365,39 @@ export function collectSecretsToSync(vars, { requireAuthPepper = false } = {}) {
 }
 
 /**
+ * Serialize `[key, value]` secret pairs as JSON for `wrangler deploy --secrets-file`.
+ * JSON format is used instead of `.env` because Wrangler's dotenv loader expands
+ * `$VAR` / `${VAR}`, whereas JSON preserves literal `$` characters verbatim.
+ */
+export function buildSecretsFileJson(secrets) {
+  const record = {};
+  for (const [key, value] of secrets) {
+    record[key] = value;
+  }
+  return `${JSON.stringify(record)}\n`;
+}
+
+/**
+ * Materialize an ephemeral `0600` JSON secrets file for `wrangler deploy --secrets-file`
+ * and guarantee deletion in `finally`.
+ */
+export async function withTemporarySecretsFile(secrets, callback) {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), "beacon-cf-secrets-"));
+  try {
+    chmodSync(tempDir, 0o700);
+    const filePath = path.join(tempDir, "secrets.json");
+    writeFileSync(filePath, buildSecretsFileJson(secrets), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    chmodSync(filePath, 0o600);
+    return await callback(filePath);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Preflight AUTH_PEPPER BEFORE any remote D1 or Worker write.
  *
  * - Always validates any locally provided AUTH_PEPPER (and requires it whenever
@@ -394,6 +454,122 @@ export async function preflightAuthPepper({
   };
 }
 
+/** Normalize a base Worker URL or `/api/health` endpoint into a full `/api/health` URL. */
+export function toHealthEndpointUrl(rawUrl) {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  const cleanPath = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = cleanPath.endsWith("/api/health")
+    ? cleanPath
+    : `${cleanPath}/api/health`;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+/**
+ * Determine the mandatory post-deploy `/api/health` target URL from explicit
+ * flags/env, `wrangler deploy` stdout, or configured custom domains.
+ */
+export function resolveDeployedHealthUrl({
+  explicitUrl,
+  customDomains = [],
+  deployOutput = "",
+} = {}) {
+  if (typeof explicitUrl === "string" && explicitUrl.trim() !== "") {
+    return toHealthEndpointUrl(explicitUrl);
+  }
+
+  const cleaned = stripAnsi(deployOutput);
+
+  const workersDevMatch = cleaned.match(
+    /https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.workers\.dev\b/i,
+  );
+  if (workersDevMatch?.[0]) {
+    return toHealthEndpointUrl(workersDevMatch[0]);
+  }
+
+  const customDomainMatch = cleaned.match(
+    /^\s+((?:https?:\/\/)?[a-z0-9.-]+\.[a-z]{2,})\s+\(custom domain\)/im,
+  );
+  if (customDomainMatch?.[1]) {
+    return toHealthEndpointUrl(customDomainMatch[1]);
+  }
+
+  if (Array.isArray(customDomains) && customDomains.length > 0 && customDomains[0]) {
+    return toHealthEndpointUrl(customDomains[0]);
+  }
+
+  throw new Error(
+    "Mandatory post-deploy /api/health check could not determine the deployed Worker URL from Wrangler output. " +
+      "Pass --health-url <https://your-worker-domain> or set CLOUDFLARE_DEPLOY_URL.",
+  );
+}
+
+/**
+ * Mandatory post-deploy `/api/health` probe.
+ * On Cloudflare Workers (`apps/server/src/worker.ts`), `/api/health` runs AFTER
+ * the fail-closed `env.AUTH_PEPPER` check and queries D1 (`settings`), so HTTP
+ * 200 `{"status":"ok"}` proves Worker reachability, `AUTH_PEPPER` presence, and
+ * D1 schema readiness together.
+ */
+export async function verifyDeployedHealth(
+  healthUrl,
+  {
+    fetchImpl = globalThis.fetch,
+    maxAttempts = 20,
+    retryDelayMs = 3000,
+    sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
+) {
+  let lastProblem = "no response";
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const probeUrl = new URL(healthUrl);
+      probeUrl.searchParams.set("_probe", `${Date.now()}-${attempt}`);
+      const res = await fetchImpl(probeUrl.toString(), {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          "cache-control": "no-cache",
+        },
+      });
+      const text = await res.text();
+      if (res.status === 200) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+        if (parsed && typeof parsed === "object" && parsed.status === "ok") {
+          return {
+            url: healthUrl,
+            attempts: attempt,
+            body: parsed,
+          };
+        }
+        lastProblem = `HTTP 200 with unexpected body: ${text.slice(0, 200)}`;
+      } else {
+        lastProblem = `HTTP ${res.status}: ${text.slice(0, 200)}`;
+      }
+    } catch (err) {
+      lastProblem = err instanceof Error ? err.message : String(err);
+    }
+
+    if (attempt < maxAttempts) {
+      await sleepImpl(retryDelayMs);
+    }
+  }
+
+  throw new Error(
+    `Mandatory post-deploy health check failed after ${maxAttempts} attempts against ${healthUrl} (${lastProblem}).`,
+  );
+}
+
 /**
  * Parse CLI arguments for `cf-deploy.mjs`.
  * Defaults to `dryRun: true` (`apply: false`) unless `--apply` is passed.
@@ -414,6 +590,7 @@ export function parseDeployArgs(argv) {
     databaseName: undefined,
     databaseId: undefined,
     customDomain: undefined,
+    healthUrl: undefined,
     envName: undefined,
     help: false,
   };
@@ -444,6 +621,8 @@ export function parseDeployArgs(argv) {
       opts.databaseId = argv[++i];
     } else if (arg === "--custom-domain") {
       opts.customDomain = argv[++i];
+    } else if (arg === "--health-url") {
+      opts.healthUrl = argv[++i];
     } else if (arg === "--env" || arg === "-e") {
       opts.envName = argv[++i];
     } else {
@@ -460,27 +639,36 @@ export function parseDeployArgs(argv) {
   return opts;
 }
 
-function runCommand(cmd, args, { env, cwd = REPO_ROOT, capture = false, stdinText } = {}) {
+function runCommand(
+  cmd,
+  args,
+  { env, cwd = REPO_ROOT, capture = false, tee = false, stdinText } = {},
+) {
   return new Promise((resolve, reject) => {
+    const pipeOutput = capture || tee;
     const child = spawn(cmd, args, {
       cwd,
       env,
       shell: process.platform === "win32",
       stdio: [
         stdinText !== undefined ? "pipe" : "inherit",
-        capture ? "pipe" : "inherit",
-        capture ? "pipe" : "inherit",
+        pipeOutput ? "pipe" : "inherit",
+        pipeOutput ? "pipe" : "inherit",
       ],
     });
 
     let stdout = "";
     let stderr = "";
-    if (capture) {
+    if (pipeOutput) {
       child.stdout?.on("data", (chunk) => {
-        stdout += chunk.toString();
+        const text = chunk.toString();
+        stdout += text;
+        if (tee) process.stdout.write(chunk);
       });
       child.stderr?.on("data", (chunk) => {
-        stderr += chunk.toString();
+        const text = chunk.toString();
+        stderr += text;
+        if (tee) process.stderr.write(chunk);
       });
     }
 
@@ -496,7 +684,8 @@ function runCommand(cmd, args, { env, cwd = REPO_ROOT, capture = false, stdinTex
         return;
       }
       if ((code ?? 0) !== 0) {
-        const detail = capture && (stderr || stdout) ? `\n${stderr || stdout}` : "";
+        const detail =
+          capture && !tee && (stderr || stdout) ? `\n${stderr || stdout}` : "";
         const err = new Error(
           `Command failed (${code}): ${cmd} ${args.join(" ")}${detail}`,
         );
@@ -542,16 +731,32 @@ async function inspectRemoteWorkerSecrets(workerName, envName, cfEnv) {
   }
 }
 
-async function uploadSecrets(secrets, configArgs, cfEnv) {
-  for (const [key, value] of secrets) {
-    console.log(
-      `[cf-deploy] Uploading Worker secret ${key} (length ${value.length})...`,
-    );
-    await runWrangler(["secret", "put", key, ...configArgs], {
+async function deployWithOptionalSecretsFile(
+  deployArgs,
+  { syncSecrets, secretsToSync, cfEnv, captureOutput = false },
+) {
+  if (!syncSecrets || secretsToSync.length === 0) {
+    return runWrangler(deployArgs, {
       env: cfEnv,
-      stdinText: value,
+      capture: captureOutput,
+      tee: captureOutput,
     });
   }
+
+  const secretSummary = secretsToSync
+    .map(([key, value]) => `${key} (length ${value.length})`)
+    .join(", ");
+  console.log(
+    `[cf-deploy] Bundling secrets with deployment via --secrets-file: ${secretSummary}`,
+  );
+
+  return withTemporarySecretsFile(secretsToSync, (secretsFilePath) =>
+    runWrangler([...deployArgs, "--secrets-file", secretsFilePath], {
+      env: cfEnv,
+      capture: captureOutput,
+      tee: captureOutput,
+    }),
+  );
 }
 
 function printHelp() {
@@ -563,16 +768,17 @@ Default mode is --dry-run (no remote D1 or Worker changes). Pass --apply to depl
 
 Options:
   --dry-run                Bundle Worker and check config locally (default; no remote writes)
-  --apply                  Execute remote D1 migrations, Worker deploy, and optional secret sync
+  --apply                  Execute remote D1 migrations, atomic Worker+secret deploy, and /api/health check
   --skip-build             Skip workspace build step
   --skip-build-if-present  Skip build when apps/web/dist/index.html already exists
   --skip-migrations        Skip remote D1 migrations
   --create-db              Auto-create D1 database when missing (requires --apply)
-  --sync-secrets           Upload AUTH_PEPPER & optional Worker secrets (validated before writes)
+  --sync-secrets           Publish AUTH_PEPPER & optional secrets atomically via --secrets-file
   --worker-name <name>     Override Worker name (env: CLOUDFLARE_WORKER_NAME)
   --database-name <name>   Override D1 database name (env: CLOUDFLARE_D1_NAME)
   --database-id <uuid>     Override D1 database ID (env: CLOUDFLARE_D1_DATABASE_ID)
   --custom-domain <hosts>  Comma-separated custom domain(s) (env: CLOUDFLARE_CUSTOM_DOMAIN)
+  --health-url <url>       Explicit Worker base URL or /api/health URL (env: CLOUDFLARE_DEPLOY_URL)
   --env <name>             Wrangler environment name
   --help                   Show this help text`);
 }
@@ -610,12 +816,14 @@ async function main() {
   const customDomains = parseCustomDomains(
     opts.customDomain || combinedVars.CLOUDFLARE_CUSTOM_DOMAIN || "",
   );
+  const explicitHealthUrl =
+    opts.healthUrl || combinedVars.CLOUDFLARE_DEPLOY_URL || "";
   const createDb =
     opts.createDb ||
     combinedVars.CLOUDFLARE_CREATE_D1 === "1" ||
     combinedVars.CLOUDFLARE_CREATE_D1 === "true";
 
-  // 0) Preflight secret validation BEFORE any build or remote D1/Worker write!
+  // 0) Preflight secret validation BEFORE any build or remote D1/Worker write.
   if (opts.apply) {
     console.log(
       `[cf-deploy] Preflight checking AUTH_PEPPER for Worker "${workerName}"...`,
@@ -711,25 +919,25 @@ async function main() {
     configArgs.push("--env", opts.envName);
   }
 
-  // 4) Default dry-run stops after validating the Worker bundle and bindings locally.
+  // 4) Default dry-run stops after validating the Worker bundle (and --secrets-file when requested) locally.
   if (opts.dryRun) {
     console.log("[cf-deploy] Running Wrangler dry-run bundle check (no remote changes)...");
-    await runWrangler(["deploy", "--dry-run", ...configArgs], { env: cfEnv });
+    await deployWithOptionalSecretsFile(
+      ["deploy", "--dry-run", ...configArgs],
+      {
+        syncSecrets: opts.syncSecrets,
+        secretsToSync: preflight.secretsToSync,
+        cfEnv,
+        captureOutput: false,
+      },
+    );
     console.log(
       "[cf-deploy] Dry-run completed cleanly (no remote changes made). Pass --apply to deploy to Cloudflare.",
     );
     return;
   }
 
-  // 5) When the Worker already exists and --sync-secrets is requested, sync
-  //    already-validated secrets BEFORE running remote D1 migrations or code deploy.
-  let secretsUploaded = false;
-  if (opts.syncSecrets && preflight.workerExists) {
-    await uploadSecrets(preflight.secretsToSync, configArgs, cfEnv);
-    secretsUploaded = true;
-  }
-
-  // 6) Apply remote D1 migrations against binding name DB.
+  // 5) Apply remote D1 migrations against binding name DB.
   if (!opts.skipMigrations) {
     console.log("[cf-deploy] Applying remote D1 migrations (binding: DB)...");
     await runWrangler(
@@ -738,14 +946,36 @@ async function main() {
     );
   }
 
-  // 7) Deploy Worker + Static Assets (keep dashboard-configured plain vars intact).
+  // 6) Atomically deploy Worker + Static Assets + Secrets (via --secrets-file) in ONE version.
   console.log(`[cf-deploy] Deploying Worker "${workerName}"...`);
-  await runWrangler(["deploy", "--keep-vars", ...configArgs], { env: cfEnv });
+  const deployRes = await deployWithOptionalSecretsFile(
+    ["deploy", "--keep-vars", ...configArgs],
+    {
+      syncSecrets: opts.syncSecrets,
+      secretsToSync: preflight.secretsToSync,
+      cfEnv,
+      captureOutput: true,
+    },
+  );
 
-  // 8) For brand-new Workers created in step 7, immediately attach the secrets
-  //    that were already validated in step 0 preflight.
-  if (opts.syncSecrets && !secretsUploaded) {
-    await uploadSecrets(preflight.secretsToSync, configArgs, cfEnv);
+  // 7) Mandatory post-deploy /api/health verification (verifies Worker + AUTH_PEPPER + D1).
+  const healthUrl = resolveDeployedHealthUrl({
+    explicitUrl: explicitHealthUrl,
+    customDomains,
+    deployOutput: `${deployRes.stdout}\n${deployRes.stderr}`,
+  });
+  console.log(`[cf-deploy] Verifying live health endpoint: ${healthUrl}`);
+  const health = await verifyDeployedHealth(healthUrl);
+  console.log(
+    `[cf-deploy] Health check passed (${health.url}, schemaVersion=${String(health.body.schemaVersion)}, attempts=${health.attempts}).`,
+  );
+
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `health_url=${health.url}\n`,
+      "utf8",
+    );
   }
 
   console.log("[cf-deploy] Deployment complete.");

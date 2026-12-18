@@ -16,6 +16,7 @@ import {
 import { apiClient, ApiClientError } from "../../api/client";
 import { useT } from "../../copy";
 import { useVaultStore } from "../vault/vault-store";
+import "./vault-settings.css";
 
 export function VaultSettingsSection() {
   const t = useT();
@@ -152,17 +153,17 @@ export function VaultSettingsSection() {
             />
           </div>
 
-          <form className="bs-settings-form bs-weather-card" onSubmit={handleSave}>
-            <div className="bs-weather-card-head">
+          <form className="bs-settings-form bs-vault-card" onSubmit={handleSave}>
+            <div className="bs-vault-head">
               <span
-                className="bs-weather-badge"
+                className="bs-vault-badge"
                 data-configured={hasCustom ? "true" : "false"}
               >
                 {hasCustom
                   ? t("settings.vault.statusCustom")
                   : t("settings.vault.statusDefault")}
               </span>
-              <span className="bs-weather-badge">
+              <span className="bs-vault-badge">
                 {t("settings.vault.linkCount", { n: linkCount })}
               </span>
             </div>
