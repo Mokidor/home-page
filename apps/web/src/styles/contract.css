@@ -793,6 +793,7 @@
 
 .hp-showcase-front::before {
   content: "";
+  z-index: 0;
   border: 1px solid var(--hp-card-edge);
   background:
     linear-gradient(135deg, rgb(255 255 255 / 16%), transparent 42%, transparent 66%, rgb(165 204 255 / 10%)),
@@ -807,6 +808,7 @@
 
 .hp-showcase-front::after {
   content: "";
+  z-index: 1;
   inset: 9px;
   border-radius: 18px;
   border: 1px solid color-mix(in srgb, var(--hp-text) 14%, transparent);
@@ -815,6 +817,7 @@
 
 /* Rarity-specific showcase borders and aura blooms. */
 .hp-showcase-rarity-frame {
+  z-index: 3;
   padding: 2.5px;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -931,6 +934,7 @@
 }
 
 .hp-showcase-foil-layer {
+  z-index: 3;
   overflow: hidden;
 }
 
@@ -1012,6 +1016,8 @@
 }
 
 .hp-showcase-top {
+  position: relative;
+  z-index: 2;
   width: 100%;
   display: flex;
   align-items: center;
@@ -1061,6 +1067,7 @@
 
 .hp-showcase-icon-stage {
   position: relative;
+  z-index: 2;
   display: grid;
   place-items: center;
   margin-block: 6px;
@@ -1111,6 +1118,8 @@
 }
 
 .hp-showcase-body {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1144,6 +1153,8 @@
 }
 
 .hp-showcase-footer {
+  position: relative;
+  z-index: 2;
   width: 100%;
   display: flex;
   align-items: center;
