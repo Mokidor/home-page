@@ -336,32 +336,136 @@ export function parseCreatedD1Id(stdout) {
 }
 
 /**
- * Parse comma-separated custom domain hostnames, stripping any leading scheme.
+ * Parse comma-separated custom domain hostnames, stripping any leading scheme
+ * or bare trailing slash. Rejects wildcards (`*`) and non-root path prefixes
+ * (`/...`), which are normal Wrangler routes rather than Custom Domains.
  */
 export function parseCustomDomains(raw) {
   if (!raw || typeof raw !== "string") return [];
-  return raw
-    .split(",")
-    .map((entry) =>
-      entry
-        .trim()
-        .replace(/^https?:\/\//i, "")
-        .replace(/\/.*$/, ""),
-    )
-    .filter(Boolean);
+  const seen = new Set();
+  const out = [];
+  for (const entry of raw.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const withoutScheme = trimmed.replace(/^https?:\/\//i, "");
+    const cleaned = withoutScheme.replace(/\/+$/, "");
+    if (!cleaned || /[*/\s]/.test(cleaned)) {
+      throw new Error(
+        `Invalid custom domain "${trimmed}": custom domains must be exact hostnames without wildcards (*) or path prefixes (/...). ` +
+          `Configure path or wildcard routes via route/routes in wrangler.jsonc instead.`,
+      );
+    }
+    const lower = cleaned.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(cleaned);
+    }
+  }
+  return out;
 }
 
-function extractConfigCustomDomains(baseConfig) {
-  if (!Array.isArray(baseConfig?.routes)) return [];
-  return baseConfig.routes
-    .map((route) => {
-      if (typeof route === "string") return route;
-      if (route && typeof route === "object" && typeof route.pattern === "string") {
-        return route.pattern;
+/**
+ * Parse a normal (non-`custom_domain`) Wrangler route pattern such as
+ * `"example.com/*"`, `"*.example.com/*"`, or `"https://example.com/app/*"`.
+ */
+export function parseNormalRoutePattern(rawPattern) {
+  const pattern = cleanStr(rawPattern);
+  if (!pattern) return null;
+  const withoutScheme = pattern.replace(/^https?:\/\//i, "");
+  const slashIdx = withoutScheme.indexOf("/");
+  const rawHost =
+    slashIdx === -1 ? withoutScheme : withoutScheme.slice(0, slashIdx);
+  const pathPart = slashIdx === -1 ? "" : withoutScheme.slice(slashIdx);
+  const hostPattern = rawHost.trim().toLowerCase().replace(/:\d+$/, "");
+  if (!hostPattern) return null;
+  return {
+    pattern,
+    hostPattern,
+    pathPart,
+    hasWildcardHost: hostPattern.includes("*"),
+  };
+}
+
+/**
+ * Test whether a lowercase hostname matches a normal Wrangler route's host pattern.
+ */
+export function hostMatchesNormalRoute(hostname, routeInfo) {
+  const cleanHost = cleanStr(hostname).toLowerCase();
+  const hostPattern = routeInfo?.hostPattern;
+  if (!cleanHost || !hostPattern) return false;
+  if (!hostPattern.includes("*")) {
+    return cleanHost === hostPattern;
+  }
+  const escaped = hostPattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const regexBody = escaped.startsWith("*\\.")
+    ? `[^*]+\\.${escaped.slice(3).replace(/\*/g, ".*")}`
+    : escaped.replace(/\*/g, ".*");
+  return new RegExp(`^${regexBody}$`, "i").test(cleanHost);
+}
+
+/**
+ * Inspect BOTH singular `route` and plural `routes` in a Wrangler config object
+ * (plus an optional `env.<envName>` section), strictly separating Custom Domains
+ * (`{ pattern, custom_domain: true }`) from normal zone/wildcard routes.
+ */
+export function inspectWranglerRoutes(baseConfig, envName) {
+  const sections = [baseConfig];
+  if (
+    envName &&
+    baseConfig?.env &&
+    typeof baseConfig.env === "object" &&
+    baseConfig.env[envName] &&
+    typeof baseConfig.env[envName] === "object"
+  ) {
+    sections.push(baseConfig.env[envName]);
+  }
+
+  const rawEntries = [];
+  for (const section of sections) {
+    if (!section || typeof section !== "object") continue;
+    if (section.route !== undefined && section.route !== null) {
+      rawEntries.push(section.route);
+    }
+    if (Array.isArray(section.routes)) {
+      rawEntries.push(...section.routes);
+    }
+  }
+
+  const customDomains = [];
+  const customDomainSeen = new Set();
+  const normalRoutes = [];
+  const normalRouteSeen = new Set();
+
+  for (const entry of rawEntries) {
+    if (typeof entry === "string") {
+      const parsed = parseNormalRoutePattern(entry);
+      if (parsed && !normalRouteSeen.has(parsed.pattern)) {
+        normalRouteSeen.add(parsed.pattern);
+        normalRoutes.push(parsed);
       }
-      return "";
-    })
-    .flatMap((pattern) => parseCustomDomains(pattern));
+    } else if (entry && typeof entry === "object" && typeof entry.pattern === "string") {
+      if (entry.custom_domain === true) {
+        for (const domain of parseCustomDomains(entry.pattern)) {
+          const lower = domain.toLowerCase();
+          if (!customDomainSeen.has(lower)) {
+            customDomainSeen.add(lower);
+            customDomains.push(domain);
+          }
+        }
+      } else {
+        const parsed = parseNormalRoutePattern(entry.pattern);
+        if (parsed && !normalRouteSeen.has(parsed.pattern)) {
+          normalRouteSeen.add(parsed.pattern);
+          normalRoutes.push(parsed);
+        }
+      }
+    }
+  }
+
+  return {
+    customDomains,
+    normalRoutes,
+  };
 }
 
 /** Normalize a base Worker URL or `/api/health` endpoint into a full `/api/health` URL. */
@@ -387,9 +491,10 @@ function extractHostname(rawUrl) {
 
 /**
  * Resolve `{ target, workerName, databaseName, databaseId, customDomains,
- * explicitHealthUrl }` as a coherent per-environment set and fail fast BEFORE
- * any build or remote write when partial overrides or cross-environment
- * collisions could hit the wrong D1 database, custom domain, or health URL.
+ * inheritedRoutes, replaceRoutes, explicitHealthUrl }` as a coherent
+ * per-environment set and fail fast BEFORE any build or remote write when
+ * partial overrides or cross-environment collisions could hit the wrong D1
+ * database, route, custom domain, or health URL.
  */
 export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
   const dbBinding = Array.isArray(baseConfig.d1_databases)
@@ -410,16 +515,21 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
   const configWorkerName = cleanStr(baseConfig.name) || "beacon";
   const configDatabaseName = cleanStr(dbBinding.database_name) || "beacon";
   const configDatabaseId = cleanStr(dbBinding.database_id) || PLACEHOLDER_D1_ID;
-  const configCustomDomains = extractConfigCustomDomains(baseConfig);
+  const configRouting = inspectWranglerRoutes(baseConfig, opts?.envName);
+  const prodConfigRouting = inspectWranglerRoutes(baseConfig, "production");
 
   // Baseline production target tuple (used directly in production, and used as
   // an isolation fence in preview so preview can never collide with production).
   const prodBaseWorkerName = cleanStr(vars.CLOUDFLARE_WORKER_NAME) || configWorkerName;
   const prodBaseDatabaseName = cleanStr(vars.CLOUDFLARE_D1_NAME) || configDatabaseName;
   const prodBaseDatabaseId = cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID) || configDatabaseId;
-  const prodBaseCustomDomains = cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN)
+  const hasProdEnvCustomDomain = cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN) !== "";
+  const prodBaseCustomDomains = hasProdEnvCustomDomain
     ? parseCustomDomains(vars.CLOUDFLARE_CUSTOM_DOMAIN)
-    : configCustomDomains;
+    : prodConfigRouting.customDomains;
+  const prodBaseNormalRoutes = hasProdEnvCustomDomain
+    ? []
+    : prodConfigRouting.normalRoutes;
   const prodBaseHealthUrl = cleanStr(vars.CLOUDFLARE_DEPLOY_URL);
 
   let workerName;
@@ -429,7 +539,9 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
   let databaseId;
   let databaseIdSource;
   let customDomains;
-  let customDomainSource;
+  let inheritedRoutes;
+  let replaceRoutes;
+  let routingSource;
   let explicitHealthUrl;
   let healthUrlSource;
 
@@ -453,15 +565,18 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
       databaseIdSource = "preview-default";
     }
 
+    // Preview NEVER inherits production `route`, `routes`, or `CLOUDFLARE_CUSTOM_DOMAIN`.
+    inheritedRoutes = [];
+    replaceRoutes = true;
     if (opts?.customDomain !== undefined) {
       customDomains = parseCustomDomains(opts.customDomain);
-      customDomainSource = "--custom-domain";
+      routingSource = "--custom-domain";
     } else if (cleanStr(vars.CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN)) {
       customDomains = parseCustomDomains(vars.CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN);
-      customDomainSource = "CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN";
+      routingSource = "CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN";
     } else {
       customDomains = [];
-      customDomainSource = "preview-default";
+      routingSource = "preview-default";
     }
 
     if (opts?.healthUrl !== undefined) {
@@ -494,13 +609,22 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
 
     if (opts?.customDomain !== undefined) {
       customDomains = parseCustomDomains(opts.customDomain);
-      customDomainSource = "--custom-domain";
+      inheritedRoutes = [];
+      replaceRoutes = true;
+      routingSource = "--custom-domain";
     } else if (cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN)) {
       customDomains = parseCustomDomains(vars.CLOUDFLARE_CUSTOM_DOMAIN);
-      customDomainSource = "CLOUDFLARE_CUSTOM_DOMAIN";
+      inheritedRoutes = [];
+      replaceRoutes = true;
+      routingSource = "CLOUDFLARE_CUSTOM_DOMAIN";
     } else {
-      customDomains = configCustomDomains;
-      customDomainSource = configCustomDomains.length > 0 ? "wrangler.jsonc" : "default";
+      customDomains = configRouting.customDomains;
+      inheritedRoutes = configRouting.normalRoutes;
+      replaceRoutes = false;
+      routingSource =
+        customDomains.length > 0 || inheritedRoutes.length > 0
+          ? "wrangler.jsonc"
+          : "default";
     }
 
     if (opts?.healthUrl !== undefined) {
@@ -552,18 +676,7 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     );
   }
 
-  if (
-    target === "preview" &&
-    !cleanStr(opts?.databaseName) &&
-    cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) !== "" &&
-    !cleanStr(opts?.databaseId) &&
-    !isPlaceholderDatabaseId(databaseId) &&
-    databaseIdSource === "--database-id"
-  ) {
-    // Explicit CLI --database-id with env preview name is allowed (checked remotely on --apply).
-  }
-
-  // 3) Guard against overriding --worker-name while inheriting production D1, routes, or health URL!
+  // 3) Guard against overriding --worker-name while inheriting production D1, custom domains, routes, or health URL!
   const cliOverrodeWorkerName =
     cleanStr(opts?.workerName) !== "" && workerName !== baseWorkerName;
   if (cliOverrodeWorkerName) {
@@ -573,10 +686,17 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
           `without specifying a dedicated D1 database (--database-name / --database-id) or --target preview.`,
       );
     }
-    if (customDomains.length > 0 && customDomainSource !== "--custom-domain") {
+    if (customDomains.length > 0 && routingSource !== "--custom-domain") {
       throw new Error(
         `Target mismatch: --worker-name "${workerName}" overrides Worker "${baseWorkerName}" ` +
-          `while still inheriting custom domain(s) [${customDomains.join(", ")}] from ${customDomainSource}. ` +
+          `while still inheriting custom domain(s) [${customDomains.join(", ")}] from ${routingSource}. ` +
+          `Pass --custom-domain "" or use --target preview to avoid hijacking production routes.`,
+      );
+    }
+    if (inheritedRoutes.length > 0 && routingSource !== "--custom-domain") {
+      throw new Error(
+        `Target mismatch: --worker-name "${workerName}" overrides Worker "${baseWorkerName}" ` +
+          `while still inheriting route(s) [${inheritedRoutes.map((r) => r.pattern).join(", ")}] from ${routingSource}. ` +
           `Pass --custom-domain "" or use --target preview to avoid hijacking production routes.`,
       );
     }
@@ -589,20 +709,33 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     }
   }
 
-  // 4) Validate customDomains <-> explicitHealthUrl <-> workerName host coherence.
+  // 4) Validate customDomains / inheritedRoutes <-> explicitHealthUrl <-> workerName host coherence.
   if (explicitHealthUrl !== "") {
     const healthHost = extractHostname(explicitHealthUrl);
     const domainSet = new Set(customDomains.map((d) => d.toLowerCase()));
     const workerPrefix = `${workerName.toLowerCase()}.`;
+    const hasConfiguredRouting =
+      customDomains.length > 0 || inheritedRoutes.length > 0;
 
-    if (customDomains.length > 0) {
-      const matchesCustomDomain = domainSet.has(healthHost);
-      const matchesWorkersDev =
-        healthHost.endsWith(".workers.dev") && healthHost.startsWith(workerPrefix);
-      if (!matchesCustomDomain && !matchesWorkersDev) {
+    if (hasConfiguredRouting) {
+      const matchesCustomDomain = Boolean(healthHost && domainSet.has(healthHost));
+      const matchesInheritedRoute = Boolean(
+        healthHost &&
+          inheritedRoutes.some((route) => hostMatchesNormalRoute(healthHost, route)),
+      );
+      const matchesWorkersDev = Boolean(
+        healthHost &&
+          healthHost.endsWith(".workers.dev") &&
+          healthHost.startsWith(workerPrefix),
+      );
+      if (!matchesCustomDomain && !matchesInheritedRoute && !matchesWorkersDev) {
+        const expectedTargets = [
+          ...customDomains,
+          ...inheritedRoutes.map((r) => r.pattern),
+        ];
         throw new Error(
           `Target mismatch: health URL "${explicitHealthUrl}" (host "${healthHost}") does not match ` +
-            `configured custom domain(s) [${customDomains.join(", ")}] or Worker "${workerName}".`,
+            `configured custom domain(s)/route(s) [${expectedTargets.join(", ")}] or Worker "${workerName}".`,
         );
       }
     } else if (healthHost && healthHost.endsWith(".workers.dev")) {
@@ -639,18 +772,33 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     }
     const prodDomainSet = new Set(prodBaseCustomDomains.map((d) => d.toLowerCase()));
     for (const domain of customDomains) {
-      if (prodDomainSet.has(domain.toLowerCase())) {
+      const lower = domain.toLowerCase();
+      if (prodDomainSet.has(lower)) {
         throw new Error(
           `Preview target collision: preview custom domain "${domain}" overlaps production custom domain!`,
+        );
+      }
+      const overlappingRoute = prodBaseNormalRoutes.find((route) =>
+        hostMatchesNormalRoute(lower, route),
+      );
+      if (overlappingRoute) {
+        throw new Error(
+          `Preview target collision: preview custom domain "${domain}" overlaps production route "${overlappingRoute.pattern}"!`,
         );
       }
     }
     if (explicitHealthUrl !== "") {
       const previewHealthHost = extractHostname(explicitHealthUrl);
       const prodHealthHost = prodBaseHealthUrl ? extractHostname(prodBaseHealthUrl) : null;
+      const overlappingRoute = previewHealthHost
+        ? prodBaseNormalRoutes.find((route) =>
+            hostMatchesNormalRoute(previewHealthHost, route),
+          )
+        : undefined;
       if (
         (prodHealthHost && previewHealthHost === prodHealthHost) ||
-        (previewHealthHost && prodDomainSet.has(previewHealthHost))
+        (previewHealthHost && prodDomainSet.has(previewHealthHost)) ||
+        Boolean(overlappingRoute)
       ) {
         throw new Error(
           `Preview target collision: preview health URL "${explicitHealthUrl}" points to production host "${previewHealthHost}"!`,
@@ -665,6 +813,8 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     databaseName,
     databaseId,
     customDomains,
+    inheritedRoutes,
+    replaceRoutes,
     explicitHealthUrl,
   };
 }
@@ -678,9 +828,50 @@ function rebasePath(relPath, repoRoot, configDir) {
   return path.relative(configDir, abs).split(path.sep).join("/");
 }
 
+function rebaseWranglerSectionPaths(
+  section,
+  { repoRoot, configDir, databaseName, databaseId, updateDbBinding = false },
+) {
+  if (!section || typeof section !== "object") return;
+  if (typeof section.main === "string") {
+    section.main = rebasePath(section.main, repoRoot, configDir);
+  }
+  if (section.assets && typeof section.assets.directory === "string") {
+    section.assets.directory = rebasePath(
+      section.assets.directory,
+      repoRoot,
+      configDir,
+    );
+  }
+  if (Array.isArray(section.d1_databases)) {
+    section.d1_databases = section.d1_databases.map((db) => {
+      const updated = { ...db };
+      if (typeof updated.migrations_dir === "string") {
+        updated.migrations_dir = rebasePath(
+          updated.migrations_dir,
+          repoRoot,
+          configDir,
+        );
+      }
+      if (updateDbBinding && updated.binding === "DB") {
+        if (databaseName) updated.database_name = databaseName;
+        if (databaseId) updated.database_id = databaseId;
+      }
+      return updated;
+    });
+  }
+}
+
 /**
  * Build a resolved Wrangler JSON config suitable for writing into `.wrangler/`
  * without modifying tracked `wrangler.jsonc`.
+ *
+ * When `replaceRoutes` is true (or `target === "preview"`, or `replaceRoutes`
+ * was omitted while `customDomains` is non-empty), BOTH singular `route` and
+ * plural `routes` are cleared before applying any custom domains, guaranteeing
+ * preview configs never inherit production routes. When `replaceRoutes` is
+ * explicitly false in `production`, native `route` / `routes` in `wrangler.jsonc`
+ * are preserved verbatim without converting normal routes into `custom_domain`.
  */
 export function buildResolvedWranglerConfig(
   baseConfig,
@@ -691,44 +882,77 @@ export function buildResolvedWranglerConfig(
     databaseName,
     databaseId,
     customDomains = [],
-    replaceRoutes = false,
+    replaceRoutes,
+    target = "production",
+    envName,
   } = {},
 ) {
   const next = structuredClone(baseConfig);
+  const shouldReplaceRoutes =
+    replaceRoutes !== undefined
+      ? Boolean(replaceRoutes || target === "preview")
+      : target === "preview" || customDomains.length > 0;
 
   if (workerName) {
     next.name = workerName;
   }
-  if (typeof next.main === "string") {
-    next.main = rebasePath(next.main, repoRoot, configDir);
-  }
-  if (next.assets && typeof next.assets.directory === "string") {
-    next.assets.directory = rebasePath(next.assets.directory, repoRoot, configDir);
-  }
-  if (Array.isArray(next.d1_databases)) {
-    next.d1_databases = next.d1_databases.map((db) => {
-      const updated = { ...db };
-      if (typeof updated.migrations_dir === "string") {
-        updated.migrations_dir = rebasePath(
-          updated.migrations_dir,
-          repoRoot,
-          configDir,
-        );
+
+  rebaseWranglerSectionPaths(next, {
+    repoRoot,
+    configDir,
+    databaseName,
+    databaseId,
+    updateDbBinding: true,
+  });
+
+  if (next.env && typeof next.env === "object") {
+    for (const [key, envSection] of Object.entries(next.env)) {
+      if (!envSection || typeof envSection !== "object") continue;
+      const isSelectedEnv = Boolean(envName && key === envName);
+      if (isSelectedEnv && workerName && typeof envSection.name === "string") {
+        envSection.name = workerName;
       }
-      if (updated.binding === "DB") {
-        if (databaseName) updated.database_name = databaseName;
-        if (databaseId) updated.database_id = databaseId;
+      rebaseWranglerSectionPaths(envSection, {
+        repoRoot,
+        configDir,
+        databaseName,
+        databaseId,
+        updateDbBinding: isSelectedEnv,
+      });
+      if (target === "preview" || (shouldReplaceRoutes && isSelectedEnv)) {
+        delete envSection.route;
+        delete envSection.routes;
+        if (isSelectedEnv && customDomains.length > 0) {
+          envSection.routes = customDomains.map((pattern) => ({
+            pattern,
+            custom_domain: true,
+          }));
+        } else if (
+          target === "preview" &&
+          customDomains.length === 0 &&
+          envSection.workers_dev === false
+        ) {
+          delete envSection.workers_dev;
+        }
       }
-      return updated;
-    });
+    }
   }
-  if (customDomains.length > 0) {
-    next.routes = customDomains.map((pattern) => ({
-      pattern,
-      custom_domain: true,
-    }));
-  } else if (replaceRoutes) {
+
+  if (shouldReplaceRoutes) {
+    delete next.route;
     delete next.routes;
+    if (customDomains.length > 0 && !(envName && next.env?.[envName])) {
+      next.routes = customDomains.map((pattern) => ({
+        pattern,
+        custom_domain: true,
+      }));
+    } else if (
+      target === "preview" &&
+      customDomains.length === 0 &&
+      next.workers_dev === false
+    ) {
+      delete next.workers_dev;
+    }
   }
 
   return next;
@@ -795,6 +1019,16 @@ export async function withTemporarySecretsFile(secrets, callback) {
 
 /**
  * Preflight AUTH_PEPPER BEFORE any remote D1 or Worker write.
+ *
+ * - When `syncSecrets` is explicitly true (`--sync-secrets`), requires a valid
+ *   `AUTH_PEPPER` in `vars` immediately and sets `shouldSyncSecrets: true`.
+ * - When `apply` is true and `syncSecrets` is false (e.g. default `pnpm deploy`):
+ *   - If the remote Worker already has `AUTH_PEPPER` (or `wrangler.jsonc` sets a
+ *     valid `vars.AUTH_PEPPER`), preserves remote secrets untouched (`shouldSyncSecrets: false`).
+ *   - If the remote Worker does NOT exist yet (initial deploy) or lacks `AUTH_PEPPER`:
+ *     automatically enables atomic `--secrets-file` upload (`shouldSyncSecrets: true`)
+ *     whenever `vars` already provides a valid `AUTH_PEPPER`, and fails fast BEFORE
+ *     any D1 migration or deploy when no valid `AUTH_PEPPER` was provided.
  */
 export async function preflightAuthPepper({
   apply,
@@ -804,13 +1038,34 @@ export async function preflightAuthPepper({
   baseConfig,
   checkRemoteWorker,
 }) {
-  const secretsToSync = collectSecretsToSync(vars, {
-    requireAuthPepper: syncSecrets,
-  });
-
-  if (!apply) {
+  if (syncSecrets) {
+    const secretsToSync = collectSecretsToSync(vars, {
+      requireAuthPepper: true,
+    });
+    if (!apply) {
+      return {
+        secretsToSync,
+        shouldSyncSecrets: true,
+        workerExists: false,
+        remoteHasAuthPepper: false,
+      };
+    }
+    const remote = await checkRemoteWorker();
     return {
       secretsToSync,
+      shouldSyncSecrets: true,
+      workerExists: remote.workerExists,
+      remoteHasAuthPepper: remote.hasAuthPepper,
+    };
+  }
+
+  if (!apply) {
+    const secretsToSync = collectSecretsToSync(vars, {
+      requireAuthPepper: false,
+    });
+    return {
+      secretsToSync,
+      shouldSyncSecrets: false,
       workerExists: false,
       remoteHasAuthPepper: false,
     };
@@ -822,31 +1077,65 @@ export async function preflightAuthPepper({
 
   const remote = await checkRemoteWorker();
 
-  if (!syncSecrets && !remote.hasAuthPepper && configPepper === null) {
-    const reason = remote.workerExists
-      ? `remote Worker "${workerName}" does not have secret AUTH_PEPPER configured`
-      : `remote Worker "${workerName}" does not exist yet (initial deploy)`;
-    throw new Error(
-      `Refusing to run remote D1 migrations or deploy Worker: ${reason}, and --sync-secrets was not enabled.\n` +
-        `Set a real AUTH_PEPPER (16+ chars) in environment or .dev.vars and rerun with --apply --sync-secrets, ` +
-        `or configure AUTH_PEPPER on Worker "${workerName}" first.`,
-    );
+  if (remote.hasAuthPepper || configPepper !== null) {
+    return {
+      secretsToSync: [],
+      shouldSyncSecrets: false,
+      workerExists: remote.workerExists,
+      remoteHasAuthPepper: remote.hasAuthPepper,
+    };
   }
 
-  return {
-    secretsToSync,
-    workerExists: remote.workerExists,
-    remoteHasAuthPepper: remote.hasAuthPepper,
-  };
+  const secretsToSync = collectSecretsToSync(vars, {
+    requireAuthPepper: false,
+  });
+  const hasLocalAuthPepper = secretsToSync.some(
+    ([key]) => key === "AUTH_PEPPER",
+  );
+
+  if (hasLocalAuthPepper) {
+    return {
+      secretsToSync,
+      shouldSyncSecrets: true,
+      autoEnabledSync: true,
+      workerExists: remote.workerExists,
+      remoteHasAuthPepper: remote.hasAuthPepper,
+    };
+  }
+
+  const reason = remote.workerExists
+    ? `remote Worker "${workerName}" does not have secret AUTH_PEPPER configured`
+    : `remote Worker "${workerName}" does not exist yet (initial deploy)`;
+  throw new Error(
+    `Refusing to run remote D1 migrations or deploy Worker: ${reason}, and no valid AUTH_PEPPER was provided in environment or .dev.vars.\n` +
+      `Set a real AUTH_PEPPER (16+ chars, e.g. \`openssl rand -hex 32\`) in environment or .dev.vars and rerun, ` +
+      `or configure AUTH_PEPPER on Worker "${workerName}" first.`,
+  );
+}
+
+function deriveHealthUrlFromNormalRoute(routeInfo) {
+  if (!routeInfo || routeInfo.hasWildcardHost) return null;
+  const pathPart = routeInfo.pathPart || "";
+  if (
+    pathPart === "" ||
+    pathPart === "/" ||
+    pathPart === "/*" ||
+    pathPart === "/api/*"
+  ) {
+    return toHealthEndpointUrl(routeInfo.hostPattern);
+  }
+  return null;
 }
 
 /**
  * Determine the mandatory post-deploy `/api/health` target URL from explicit
- * flags/env, `wrangler deploy` stdout, or configured custom domains.
+ * flags/env, `wrangler deploy` stdout, configured custom domains, or exact-host
+ * root routes.
  */
 export function resolveDeployedHealthUrl({
   explicitUrl,
   customDomains = [],
+  inheritedRoutes = [],
   deployOutput = "",
 } = {}) {
   if (typeof explicitUrl === "string" && explicitUrl.trim() !== "") {
@@ -869,8 +1158,24 @@ export function resolveDeployedHealthUrl({
     return toHealthEndpointUrl(customDomainMatch[1]);
   }
 
+  const zoneRouteMatch = cleaned.match(
+    /^\s+((?:https?:\/\/)?[^\s()]+\.[a-z]{2,}[^\s()]*)\s+\(zone (?:name|id):/im,
+  );
+  if (zoneRouteMatch?.[1]) {
+    const parsedRoute = parseNormalRoutePattern(zoneRouteMatch[1]);
+    const derived = deriveHealthUrlFromNormalRoute(parsedRoute);
+    if (derived) return derived;
+  }
+
   if (Array.isArray(customDomains) && customDomains.length > 0 && customDomains[0]) {
     return toHealthEndpointUrl(customDomains[0]);
+  }
+
+  if (Array.isArray(inheritedRoutes)) {
+    for (const route of inheritedRoutes) {
+      const derived = deriveHealthUrlFromNormalRoute(route);
+      if (derived) return derived;
+    }
   }
 
   throw new Error(
@@ -1179,6 +1484,8 @@ async function main() {
     workerName,
     databaseName,
     customDomains,
+    inheritedRoutes,
+    replaceRoutes,
     explicitHealthUrl,
   } = resolvedTarget;
   let { databaseId } = resolvedTarget;
@@ -1217,6 +1524,11 @@ async function main() {
     checkRemoteWorker: () =>
       inspectRemoteWorkerSecrets(workerName, opts.envName, cfEnv),
   });
+  if (preflight.autoEnabledSync) {
+    console.log(
+      `[cf-deploy] Remote Worker "${workerName}" has no AUTH_PEPPER yet; automatically bundling provided secret(s) via --secrets-file.`,
+    );
+  }
 
   // 0c) On live deploy (--apply), read-only verify D1 database_id <-> database_name
   //     (or resolve existing D1 by name) BEFORE any build or remote D1 write!
@@ -1281,17 +1593,12 @@ async function main() {
   }
 
   // 3) Generate temporary resolved Wrangler config when target or fields differ from wrangler.jsonc.
-  const replaceRoutes =
-    target === "preview" ||
-    opts.customDomain !== undefined ||
-    cleanStr(combinedVars.CLOUDFLARE_CUSTOM_DOMAIN) !== "";
   const needsOverrideConfig =
     target === "preview" ||
+    replaceRoutes ||
     workerName !== baseConfig.name ||
     databaseName !== dbBinding.database_name ||
-    databaseId !== dbBinding.database_id ||
-    customDomains.length > 0 ||
-    replaceRoutes;
+    databaseId !== dbBinding.database_id;
 
   let configPath = wranglerPath;
   if (needsOverrideConfig) {
@@ -1306,6 +1613,8 @@ async function main() {
       databaseId,
       customDomains,
       replaceRoutes,
+      target,
+      envName: opts.envName,
     });
     writeFileSync(configPath, `${JSON.stringify(resolved, null, 2)}\n`, "utf8");
     console.log(
@@ -1324,7 +1633,7 @@ async function main() {
     await deployWithOptionalSecretsFile(
       ["deploy", "--dry-run", ...configArgs],
       {
-        syncSecrets: opts.syncSecrets,
+        syncSecrets: preflight.shouldSyncSecrets,
         secretsToSync: preflight.secretsToSync,
         cfEnv,
         captureOutput: false,
@@ -1350,7 +1659,7 @@ async function main() {
   const deployRes = await deployWithOptionalSecretsFile(
     ["deploy", "--keep-vars", ...configArgs],
     {
-      syncSecrets: opts.syncSecrets,
+      syncSecrets: preflight.shouldSyncSecrets,
       secretsToSync: preflight.secretsToSync,
       cfEnv,
       captureOutput: true,
@@ -1361,6 +1670,7 @@ async function main() {
   const healthUrl = resolveDeployedHealthUrl({
     explicitUrl: explicitHealthUrl,
     customDomains,
+    inheritedRoutes,
     deployOutput: `${deployRes.stdout}\n${deployRes.stderr}`,
   });
   console.log(`[cf-deploy] Verifying live health endpoint: ${healthUrl}`);

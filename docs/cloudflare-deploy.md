@@ -13,7 +13,7 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 1. 将仓库克隆到你自己的 GitHub / GitLab 账号。
 2. 自动创建并绑定 D1 数据库（`DB`），自动回填真实的 `database_id` 到 `wrangler.jsonc`。
 3. 根据 `.dev.vars.example` 与 `package.json` 中的 `cloudflare.bindings` 提示你填写必填密钥 `AUTH_PEPPER`（建议本地用 `openssl rand -hex 32` 生成 16 位以上随机字符串）。
-4. 自动执行 `pnpm build` 与 `pnpm run deploy`（先校验 `AUTH_PEPPER`，再通过绑定名 `DB` 执行远程 D1 迁移并部署 Worker 与前端资源）。
+4. 自动执行 `pnpm build` 与 `pnpm run deploy`（前置校验 `AUTH_PEPPER`，首次创建 Worker 且远端尚无 `AUTH_PEPPER` 时若环境已提供有效密钥会自动通过 `--secrets-file` 原子同步，再通过绑定名 `DB` 执行远程 D1 迁移、发布 Worker 与前端资源，并强制探活 `/api/health`）。
 5. 自动开启 Workers Builds CI/CD，后续每次推送代码自动构建部署。
 
 首次部署完成后，访问分配的 `https://<worker-name>.<subdomain>.workers.dev`，按初始化向导设置管理员密码即可自动写入默认书签与搜索引擎。
@@ -63,12 +63,12 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 | Variable | `CLOUDFLARE_WORKER_NAME` | 否 | `production` 环境 Worker 名称（默认 `beacon`） |
 | Variable | `CLOUDFLARE_D1_NAME` | 否 | `production` 环境 D1 数据库名称（默认 `beacon`） |
 | Secret / Variable | `CLOUDFLARE_D1_DATABASE_ID` | 否 | `production` 环境 D1 UUID（若填写，部署前会只读校验其远端库名与 `CLOUDFLARE_D1_NAME` 一致） |
-| Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | `production` 环境自定义域名（多个用逗号分隔，例如 `nav.example.com`） |
-| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | `production` 环境 `/api/health` 探活地址（必须与自定义域名或 Worker 域名一致） |
+| Variable | `CLOUDFLARE_CUSTOM_DOMAIN` | 否 | `production` 环境自定义域名（精确主机名，多个用逗号分隔；通配符/路径路由请在 `wrangler.jsonc` 中使用 `route`/`routes`） |
+| Variable | `CLOUDFLARE_DEPLOY_URL` | 否 | `production` 环境 `/api/health` 探活地址（必须与自定义域名、路由主机或 Worker 域名一致） |
 | Variable | `CLOUDFLARE_PREVIEW_WORKER_NAME` | 否 | `preview` 环境 Worker 名称（默认 `beacon-preview`，严禁与生产同名） |
 | Variable | `CLOUDFLARE_PREVIEW_D1_NAME` | 否 | `preview` 环境 D1 数据库名称（默认 `beacon-preview`，严禁与生产同名） |
 | Secret / Variable | `CLOUDFLARE_PREVIEW_D1_DATABASE_ID` | 否 | `preview` 环境专属 D1 UUID（绝不回退读取生产 `CLOUDFLARE_D1_DATABASE_ID`） |
-| Variable | `CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN` | 否 | `preview` 环境专属自定义域名（绝不继承生产自定义域名） |
+| Variable | `CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN` | 否 | `preview` 环境专属自定义域名（绝不继承生产 `route`/`routes` 或自定义域名） |
 | Variable | `CLOUDFLARE_PREVIEW_DEPLOY_URL` | 否 | `preview` 环境专属 `/api/health` 探活地址 |
 | Secret | `CLOUDFLARE_PREVIEW_AUTH_PEPPER` | 否 | `preview` 环境专属 `AUTH_PEPPER`（未填时复用 `AUTH_PEPPER`） |
 | Secret | `CAIYUN_WEATHER_TOKEN` | 否 | 可选彩云天气 Token |
@@ -80,7 +80,7 @@ Beacon 原生支持运行在 **Cloudflare Workers + Static Assets + D1** 上：�
 ### 3. 触发部署（按环境成套选择 + 前置不匹配拦截）
 
 - **手动触发（默认 `preview` + 只预演）**：进入 GitHub 仓库 **Actions -> Deploy Cloudflare -> Run workflow**。
-  - `target_env` 按环境**成套选择** `{ Worker, D1 名称, D1 ID, 自定义域名, 探活地址 }`（可选 `preview` 或 `production`，默认 `preview`），杜绝手动改了测试库名却沿用生产 `D1_DATABASE_ID` 或生产域名的串库风险。
+  - `target_env` 按环境**成套选择** `{ Worker, D1 名称, D1 ID, 自定义域名, 探活地址 }`（可选 `preview` 或 `production`，默认 `preview`），自动清除 `wrangler.jsonc` 中继承的生产 `route` 与 `routes`，杜绝手动部署串库或抢绑生产路由。
   - `dry_run` 默认开启（`true`），仅执行本地打包与目标一致性校验，不修改任何远端 D1 或 Worker；取消勾选 `dry_run` 后才执行真实部署，并在任何远端写入前校验目标配对、远端 D1 名称与 ID 映射及 `AUTH_PEPPER`，通过 `--secrets-file` 将密钥与代码同版原子发布，最后强制执行 `/api/health` 在线探活。
 - **自动触发**：将仓库 Variable `CLOUDFLARE_DEPLOY` 设为 `true`，推送至 `main` 即可自动按 `production` 成套配置完成前置校验、迁移 D1、代码与 Secret 原子发布及 `/api/health` 校验。
 
