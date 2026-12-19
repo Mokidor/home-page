@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -23,11 +24,13 @@ import {
   preflightAuthPepper,
   resolveDeployTarget,
   resolveDeployedHealthUrl,
+  selectWranglerEnvironment,
   stripJsoncComments,
   validateAuthPepper,
   verifyDeployedHealth,
   verifyOrResolveD1Target,
   withTemporarySecretsFile,
+  withTemporaryWranglerConfig,
 } from "./cf-deploy.mjs";
 import {
   REPO_ROOT,
@@ -473,6 +476,239 @@ describe("cf-deploy helpers", () => {
       zone_name: "example.com",
     });
     expect(resolvedProdNative.routes).toBeUndefined();
+  });
+
+  it("resolves Wrangler named environments (--env / CLOUDFLARE_ENV) without validating top-level DB against named-env migrations", async () => {
+    const namedEnvCfg = {
+      ...BASE_WRANGLER_CFG,
+      vars: { AUTH_PEPPER: "top-level-config-pepper-1234567890" },
+      d1_databases: [
+        {
+          binding: "DB",
+          database_name: "beacon",
+          database_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          migrations_dir: "packages/db/migrations",
+        },
+      ],
+      env: {
+        staging: {
+          d1_databases: [
+            {
+              binding: "DB",
+              database_name: "beacon-staging",
+              database_id: "22222222-3333-4444-5555-666666666666",
+              migrations_dir: "packages/db/migrations",
+            },
+          ],
+          route: "staging.example.com/*",
+        },
+        broken: {
+          // Missing d1_databases (Wrangler does not inherit top-level d1_databases!)
+          vars: {},
+        },
+      },
+    };
+
+    // 1) Selecting --env staging resolves env.staging's Worker (<name>-staging), D1, and route — NOT top-level!
+    const selectedStaging = selectWranglerEnvironment(namedEnvCfg, "staging");
+    expect(selectedStaging.configWorkerName).toBe("beacon-staging");
+    expect(selectedStaging.configDatabaseName).toBe("beacon-staging");
+    expect(selectedStaging.configDatabaseId).toBe(
+      "22222222-3333-4444-5555-666666666666",
+    );
+
+    const resolvedStaging = resolveDeployTarget(
+      { envName: "staging" },
+      {
+        // Top-level production env vars in .dev.vars MUST NOT bleed into --env staging!
+        CLOUDFLARE_D1_DATABASE_ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        CLOUDFLARE_CUSTOM_DOMAIN: "home.example.com",
+        CLOUDFLARE_DEPLOY_URL: "https://home.example.com",
+      },
+      namedEnvCfg,
+    );
+    expect(resolvedStaging).toEqual({
+      target: "production",
+      envName: "staging",
+      workerName: "beacon-staging",
+      databaseName: "beacon-staging",
+      databaseId: "22222222-3333-4444-5555-666666666666",
+      customDomains: [],
+      inheritedRoutes: [
+        {
+          pattern: "staging.example.com/*",
+          hostPattern: "staging.example.com",
+          pathPart: "/*",
+          hasWildcardHost: false,
+        },
+      ],
+      replaceRoutes: false,
+      explicitHealthUrl: "",
+    });
+
+    // 2) CLOUDFLARE_ENV environment variable is honored identically to --env
+    const viaCfEnv = resolveDeployTarget(
+      {},
+      { CLOUDFLARE_ENV: "staging" },
+      namedEnvCfg,
+    );
+    expect(viaCfEnv.envName).toBe("staging");
+    expect(viaCfEnv.workerName).toBe("beacon-staging");
+    expect(viaCfEnv.databaseName).toBe("beacon-staging");
+
+    // 3) Missing env.<name> or missing DB binding in env.<name> fails fast before any remote call
+    expect(() =>
+      resolveDeployTarget({ envName: "nonexistent" }, {}, namedEnvCfg),
+    ).toThrow(/is not defined in wrangler\.jsonc \(missing env\.nonexistent\)/);
+    expect(() =>
+      resolveDeployTarget({ envName: "broken" }, {}, namedEnvCfg),
+    ).toThrow(/environment "env\.broken" is missing a D1 binding named DB/);
+
+    // 4) Cross-wiring env.staging's database_id to production's database_id fails fast!
+    const crossWiredStagingCfg = {
+      ...namedEnvCfg,
+      env: {
+        ...namedEnvCfg.env,
+        staging: {
+          ...namedEnvCfg.env.staging,
+          d1_databases: [
+            {
+              binding: "DB",
+              database_name: "beacon-staging",
+              database_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+              migrations_dir: "packages/db/migrations",
+            },
+          ],
+        },
+      },
+    };
+    expect(() =>
+      resolveDeployTarget({ envName: "staging" }, {}, crossWiredStagingCfg),
+    ).toThrow(/matches production D1 "beacon"/);
+
+    // 5) buildResolvedWranglerConfig pins env.staging.name & env.staging.d1_databases without mutating top-level name/DB
+    const builtNamed = buildResolvedWranglerConfig(namedEnvCfg, {
+      repoRoot: "/repo",
+      configDir: "/repo/.wrangler/cf-deploy-xyz",
+      workerName: "beacon-staging",
+      databaseName: "beacon-staging",
+      databaseId: "22222222-3333-4444-5555-666666666666",
+      customDomains: [],
+      replaceRoutes: false,
+      target: "production",
+      envName: "staging",
+    });
+    expect(builtNamed.name).toBe("beacon");
+    expect(builtNamed.d1_databases[0].database_name).toBe("beacon");
+    expect(builtNamed.env.staging.name).toBe("beacon-staging");
+    expect(builtNamed.env.staging.d1_databases[0]).toEqual({
+      binding: "DB",
+      database_name: "beacon-staging",
+      database_id: "22222222-3333-4444-5555-666666666666",
+      migrations_dir: "../../packages/db/migrations",
+    });
+
+    // 6) preflightAuthPepper does NOT inherit top-level vars.AUTH_PEPPER into named env.staging (vars is non-inheritable in Wrangler)
+    await expect(
+      preflightAuthPepper({
+        apply: true,
+        syncSecrets: false,
+        workerName: "beacon-staging",
+        envName: "staging",
+        vars: {},
+        baseConfig: namedEnvCfg,
+        checkRemoteWorker: async () => ({
+          workerExists: false,
+          hasAuthPepper: false,
+        }),
+      }),
+    ).rejects.toThrow(/does not exist yet \(initial deploy\)/);
+  });
+
+  it("isolates concurrent dry-run and live deploy Wrangler config files per invocation and cleans up", async () => {
+    const fakeRepoRoot = mkdtempSync(
+      path.join(os.tmpdir(), "beacon-cf-concurrent-"),
+    );
+    try {
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let markFirstReady!: () => void;
+      const firstReady = new Promise<void>((resolve) => {
+        markFirstReady = resolve;
+      });
+
+      const [resProd, resPreview] = await Promise.all([
+        withTemporaryWranglerConfig(
+          {
+            ...BASE_WRANGLER_CFG,
+            route: "prod.example.com/*",
+          },
+          {
+            repoRoot: fakeRepoRoot,
+            workerName: "beacon",
+            databaseName: "beacon",
+            databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            customDomains: [],
+            replaceRoutes: false,
+            target: "production",
+          },
+          async (prodPath: string) => {
+            markFirstReady();
+            await firstGate;
+            const parsed = JSON.parse(readFileSync(prodPath, "utf8"));
+            if (process.platform !== "win32") {
+              expect(statSync(prodPath).mode & 0o777).toBe(0o600);
+            }
+            return { path: prodPath, parsed };
+          },
+        ),
+        (async () => {
+          await firstReady;
+          return withTemporaryWranglerConfig(
+            {
+              ...BASE_WRANGLER_CFG,
+              route: "prod.example.com/*",
+            },
+            {
+              repoRoot: fakeRepoRoot,
+              workerName: "beacon-preview",
+              databaseName: "beacon-preview",
+              databaseId: PLACEHOLDER_D1_ID,
+              customDomains: [],
+              replaceRoutes: true,
+              target: "preview",
+            },
+            async (previewPath: string) => {
+              const parsed = JSON.parse(readFileSync(previewPath, "utf8"));
+              releaseFirst();
+              return { path: previewPath, parsed };
+            },
+          );
+        })(),
+      ]);
+
+      expect(resProd.path).not.toBe(resPreview.path);
+      expect(resProd.parsed.name).toBe("beacon");
+      expect(resProd.parsed.route).toBe("prod.example.com/*");
+      expect(resProd.parsed.d1_databases[0].database_id).toBe(
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      );
+
+      expect(resPreview.parsed.name).toBe("beacon-preview");
+      expect(resPreview.parsed.route).toBeUndefined();
+      expect(resPreview.parsed.d1_databases[0].database_id).toBe(
+        PLACEHOLDER_D1_ID,
+      );
+
+      // Both per-run config directories and empty .wrangler root are cleaned up
+      expect(existsSync(resProd.path)).toBe(false);
+      expect(existsSync(resPreview.path)).toBe(false);
+      expect(existsSync(path.join(fakeRepoRoot, ".wrangler"))).toBe(false);
+    } finally {
+      rmSync(fakeRepoRoot, { recursive: true, force: true });
+    }
   });
 
   it("rejects missing, too-short, or example-placeholder AUTH_PEPPER values", () => {

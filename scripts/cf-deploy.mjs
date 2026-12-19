@@ -54,7 +54,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  rmdirSync,
   writeFileSync,
 } from "node:fs";
 import * as os from "node:os";
@@ -403,34 +405,7 @@ export function hostMatchesNormalRoute(hostname, routeInfo) {
   return new RegExp(`^${regexBody}$`, "i").test(cleanHost);
 }
 
-/**
- * Inspect BOTH singular `route` and plural `routes` in a Wrangler config object
- * (plus an optional `env.<envName>` section), strictly separating Custom Domains
- * (`{ pattern, custom_domain: true }`) from normal zone/wildcard routes.
- */
-export function inspectWranglerRoutes(baseConfig, envName) {
-  const sections = [baseConfig];
-  if (
-    envName &&
-    baseConfig?.env &&
-    typeof baseConfig.env === "object" &&
-    baseConfig.env[envName] &&
-    typeof baseConfig.env[envName] === "object"
-  ) {
-    sections.push(baseConfig.env[envName]);
-  }
-
-  const rawEntries = [];
-  for (const section of sections) {
-    if (!section || typeof section !== "object") continue;
-    if (section.route !== undefined && section.route !== null) {
-      rawEntries.push(section.route);
-    }
-    if (Array.isArray(section.routes)) {
-      rawEntries.push(...section.routes);
-    }
-  }
-
+function parseRawWranglerRouteEntries(rawEntries) {
   const customDomains = [];
   const customDomainSeen = new Set();
   const normalRoutes = [];
@@ -443,7 +418,11 @@ export function inspectWranglerRoutes(baseConfig, envName) {
         normalRouteSeen.add(parsed.pattern);
         normalRoutes.push(parsed);
       }
-    } else if (entry && typeof entry === "object" && typeof entry.pattern === "string") {
+    } else if (
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.pattern === "string"
+    ) {
       if (entry.custom_domain === true) {
         for (const domain of parseCustomDomains(entry.pattern)) {
           const lower = domain.toLowerCase();
@@ -465,6 +444,132 @@ export function inspectWranglerRoutes(baseConfig, envName) {
   return {
     customDomains,
     normalRoutes,
+  };
+}
+
+function collectSectionRouteEntries(section) {
+  const rawEntries = [];
+  if (!section || typeof section !== "object") return rawEntries;
+  if (section.route !== undefined && section.route !== null) {
+    rawEntries.push(section.route);
+  }
+  if (Array.isArray(section.routes)) {
+    rawEntries.push(...section.routes);
+  }
+  return rawEntries;
+}
+
+/**
+ * Inspect BOTH singular `route` and plural `routes` effective for a Wrangler
+ * config (optionally targeting `env.<envName>`), strictly separating Custom
+ * Domains (`{ pattern, custom_domain: true }`) from normal zone/wildcard routes.
+ *
+ * Matches Wrangler v4 inheritance: a named `env.<envName>` overrides top-level
+ * routing when it defines `route` or `routes`, and inherits top-level routing
+ * when both `route` and `routes` are omitted in `env.<envName>`.
+ */
+export function inspectWranglerRoutes(baseConfig, envName) {
+  const normalizedEnv = cleanStr(envName) || undefined;
+  if (
+    normalizedEnv &&
+    baseConfig?.env &&
+    typeof baseConfig.env === "object" &&
+    baseConfig.env[normalizedEnv] &&
+    typeof baseConfig.env[normalizedEnv] === "object"
+  ) {
+    const envSection = baseConfig.env[normalizedEnv];
+    const hasOwnRoutes =
+      envSection.route !== undefined || envSection.routes !== undefined;
+    return parseRawWranglerRouteEntries(
+      collectSectionRouteEntries(hasOwnRoutes ? envSection : baseConfig),
+    );
+  }
+
+  return parseRawWranglerRouteEntries(collectSectionRouteEntries(baseConfig));
+}
+
+function collectProductionWranglerRoutes(baseConfig) {
+  const rawEntries = [...collectSectionRouteEntries(baseConfig)];
+  if (
+    baseConfig?.env &&
+    typeof baseConfig.env === "object" &&
+    baseConfig.env.production &&
+    typeof baseConfig.env.production === "object"
+  ) {
+    rawEntries.push(...collectSectionRouteEntries(baseConfig.env.production));
+  }
+  return parseRawWranglerRouteEntries(rawEntries);
+}
+
+/**
+ * Select the effective Wrangler environment section (top-level vs `env.<envName>`)
+ * using Wrangler v4 rules:
+ *   - `d1_databases` and `vars` are non-inheritable (`env.<envName>` must define
+ *     its own `DB` binding when `--env` / `CLOUDFLARE_ENV` is active).
+ *   - `name` defaults to `<topLevel.name>-<envName>` unless `env.<envName>.name`
+ *     is explicitly set.
+ *   - `route` / `routes` inherit from top-level only when omitted in `env.<envName>`.
+ */
+export function selectWranglerEnvironment(baseConfig = {}, envName) {
+  const normalizedEnv = cleanStr(envName) || undefined;
+  const topWorkerName = cleanStr(baseConfig?.name) || "beacon";
+
+  if (!normalizedEnv) {
+    const topDbBinding = Array.isArray(baseConfig?.d1_databases)
+      ? baseConfig.d1_databases.find((db) => db.binding === "DB")
+      : undefined;
+    if (!topDbBinding) {
+      throw new Error("wrangler.jsonc is missing a D1 binding named DB.");
+    }
+    return {
+      envName: undefined,
+      isNamedEnv: false,
+      configWorkerName: topWorkerName,
+      configDatabaseName: cleanStr(topDbBinding.database_name) || "beacon",
+      configDatabaseId:
+        cleanStr(topDbBinding.database_id) || PLACEHOLDER_D1_ID,
+      configVars:
+        baseConfig?.vars && typeof baseConfig.vars === "object"
+          ? baseConfig.vars
+          : {},
+      configRouting: inspectWranglerRoutes(baseConfig),
+    };
+  }
+
+  const envMap =
+    baseConfig?.env && typeof baseConfig.env === "object"
+      ? baseConfig.env
+      : undefined;
+  const envSection = envMap ? envMap[normalizedEnv] : undefined;
+  if (!envSection || typeof envSection !== "object") {
+    throw new Error(
+      `Wrangler environment "${normalizedEnv}" is not defined in wrangler.jsonc (missing env.${normalizedEnv}).`,
+    );
+  }
+
+  const envDbBinding = Array.isArray(envSection.d1_databases)
+    ? envSection.d1_databases.find((db) => db.binding === "DB")
+    : undefined;
+  if (!envDbBinding) {
+    throw new Error(
+      `wrangler.jsonc environment "env.${normalizedEnv}" is missing a D1 binding named DB ` +
+        `(Wrangler does not inherit top-level d1_databases into named environments).`,
+    );
+  }
+
+  const defaultNamedWorker = `${topWorkerName}-${normalizedEnv}`;
+  return {
+    envName: normalizedEnv,
+    isNamedEnv: true,
+    configWorkerName: cleanStr(envSection.name) || defaultNamedWorker,
+    configDatabaseName:
+      cleanStr(envDbBinding.database_name) || defaultNamedWorker,
+    configDatabaseId: cleanStr(envDbBinding.database_id) || PLACEHOLDER_D1_ID,
+    configVars:
+      envSection.vars && typeof envSection.vars === "object"
+        ? envSection.vars
+        : {},
+    configRouting: inspectWranglerRoutes(baseConfig, normalizedEnv),
   };
 }
 
@@ -490,21 +595,17 @@ function extractHostname(rawUrl) {
 }
 
 /**
- * Resolve `{ target, workerName, databaseName, databaseId, customDomains,
- * inheritedRoutes, replaceRoutes, explicitHealthUrl }` as a coherent
- * per-environment set and fail fast BEFORE any build or remote write when
- * partial overrides or cross-environment collisions could hit the wrong D1
- * database, route, custom domain, or health URL.
+ * Resolve `{ target, envName, workerName, databaseName, databaseId,
+ * customDomains, inheritedRoutes, replaceRoutes, explicitHealthUrl }` as a
+ * coherent per-environment set (honoring Wrangler `--env` / `CLOUDFLARE_ENV`)
+ * and fail fast BEFORE any build or remote write when partial overrides or
+ * cross-environment collisions could hit the wrong D1 database, route, custom
+ * domain, or health URL.
  */
 export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
-  const dbBinding = Array.isArray(baseConfig.d1_databases)
-    ? baseConfig.d1_databases.find((db) => db.binding === "DB")
-    : undefined;
-  if (!dbBinding) {
-    throw new Error("wrangler.jsonc is missing a D1 binding named DB.");
-  }
-
-  const rawTarget = cleanStr(opts?.target || vars?.CLOUDFLARE_TARGET_ENV || "production").toLowerCase();
+  const rawTarget = cleanStr(
+    opts?.target || vars?.CLOUDFLARE_TARGET_ENV || "production",
+  ).toLowerCase();
   if (!DEPLOY_TARGETS.includes(rawTarget)) {
     throw new Error(
       `Invalid deploy target "${rawTarget}"; expected one of: ${DEPLOY_TARGETS.join(", ")}.`,
@@ -512,17 +613,36 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
   }
   const target = rawTarget;
 
-  const configWorkerName = cleanStr(baseConfig.name) || "beacon";
-  const configDatabaseName = cleanStr(dbBinding.database_name) || "beacon";
-  const configDatabaseId = cleanStr(dbBinding.database_id) || PLACEHOLDER_D1_ID;
-  const configRouting = inspectWranglerRoutes(baseConfig, opts?.envName);
-  const prodConfigRouting = inspectWranglerRoutes(baseConfig, "production");
+  const effectiveEnvName =
+    cleanStr(opts?.envName || vars?.CLOUDFLARE_ENV) || undefined;
+  const selectedEnv = selectWranglerEnvironment(baseConfig, effectiveEnvName);
+  const {
+    configWorkerName,
+    configDatabaseName,
+    configDatabaseId,
+    configRouting,
+  } = selectedEnv;
 
-  // Baseline production target tuple (used directly in production, and used as
-  // an isolation fence in preview so preview can never collide with production).
-  const prodBaseWorkerName = cleanStr(vars.CLOUDFLARE_WORKER_NAME) || configWorkerName;
-  const prodBaseDatabaseName = cleanStr(vars.CLOUDFLARE_D1_NAME) || configDatabaseName;
-  const prodBaseDatabaseId = cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID) || configDatabaseId;
+  const topWorkerName = cleanStr(baseConfig?.name) || "beacon";
+  const topDbBinding = Array.isArray(baseConfig?.d1_databases)
+    ? baseConfig.d1_databases.find((db) => db.binding === "DB")
+    : undefined;
+  const topDatabaseName = cleanStr(topDbBinding?.database_name) || "beacon";
+  const topDatabaseId =
+    cleanStr(topDbBinding?.database_id) || PLACEHOLDER_D1_ID;
+  const prodConfigRouting = collectProductionWranglerRoutes(baseConfig);
+
+  // Baseline production target tuple (used directly in top-level / `env.production`,
+  // and used as an isolation fence in preview and non-production named envs).
+  const prodBaseWorkerName =
+    cleanStr(vars.CLOUDFLARE_WORKER_NAME) ||
+    (effectiveEnvName === "production" ? configWorkerName : topWorkerName);
+  const prodBaseDatabaseName =
+    cleanStr(vars.CLOUDFLARE_D1_NAME) ||
+    (effectiveEnvName === "production" ? configDatabaseName : topDatabaseName);
+  const prodBaseDatabaseId =
+    cleanStr(vars.CLOUDFLARE_D1_DATABASE_ID) ||
+    (effectiveEnvName === "production" ? configDatabaseId : topDatabaseId);
   const hasProdEnvCustomDomain = cleanStr(vars.CLOUDFLARE_CUSTOM_DOMAIN) !== "";
   const prodBaseCustomDomains = hasProdEnvCustomDomain
     ? parseCustomDomains(vars.CLOUDFLARE_CUSTOM_DOMAIN)
@@ -531,6 +651,12 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     ? []
     : prodConfigRouting.normalRoutes;
   const prodBaseHealthUrl = cleanStr(vars.CLOUDFLARE_DEPLOY_URL);
+
+  const isNonProdNamedEnv =
+    selectedEnv.isNamedEnv && effectiveEnvName !== "production";
+  const configSourceLabel = selectedEnv.isNamedEnv
+    ? `wrangler.jsonc (env.${effectiveEnvName})`
+    : "wrangler.jsonc";
 
   let workerName;
   let baseWorkerName;
@@ -546,10 +672,21 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
   let healthUrlSource;
 
   if (target === "preview") {
+    const defaultPreviewWorker =
+      selectedEnv.isNamedEnv &&
+      configWorkerName.toLowerCase() !== prodBaseWorkerName.toLowerCase()
+        ? configWorkerName
+        : `${configWorkerName}-preview`;
+    const defaultPreviewDbName =
+      selectedEnv.isNamedEnv &&
+      configDatabaseName.toLowerCase() !== prodBaseDatabaseName.toLowerCase()
+        ? configDatabaseName
+        : `${configDatabaseName}-preview`;
+
     baseWorkerName =
-      cleanStr(vars.CLOUDFLARE_PREVIEW_WORKER_NAME) || `${configWorkerName}-preview`;
+      cleanStr(vars.CLOUDFLARE_PREVIEW_WORKER_NAME) || defaultPreviewWorker;
     baseDatabaseName =
-      cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) || `${configDatabaseName}-preview`;
+      cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) || defaultPreviewDbName;
 
     workerName = cleanStr(opts?.workerName) || baseWorkerName;
     databaseName = cleanStr(opts?.databaseName) || baseDatabaseName;
@@ -560,6 +697,14 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     } else if (cleanStr(vars.CLOUDFLARE_PREVIEW_D1_DATABASE_ID)) {
       databaseId = cleanStr(vars.CLOUDFLARE_PREVIEW_D1_DATABASE_ID);
       databaseIdSource = "CLOUDFLARE_PREVIEW_D1_DATABASE_ID";
+    } else if (
+      selectedEnv.isNamedEnv &&
+      !cleanStr(vars.CLOUDFLARE_PREVIEW_D1_NAME) &&
+      databaseName === configDatabaseName &&
+      !isPlaceholderDatabaseId(configDatabaseId)
+    ) {
+      databaseId = configDatabaseId;
+      databaseIdSource = configSourceLabel;
     } else {
       databaseId = PLACEHOLDER_D1_ID;
       databaseIdSource = "preview-default";
@@ -589,6 +734,46 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
       explicitHealthUrl = "";
       healthUrlSource = "preview-default";
     }
+  } else if (isNonProdNamedEnv) {
+    // Non-production Wrangler named environments (`--env staging`, etc.) use
+    // `env.<name>` from `wrangler.jsonc` and MUST NOT silently inherit top-level
+    // production `CLOUDFLARE_D1_DATABASE_ID`, `CLOUDFLARE_CUSTOM_DOMAIN`, etc.
+    baseWorkerName = configWorkerName;
+    baseDatabaseName = configDatabaseName;
+
+    workerName = cleanStr(opts?.workerName) || baseWorkerName;
+    databaseName = cleanStr(opts?.databaseName) || baseDatabaseName;
+
+    if (cleanStr(opts?.databaseId)) {
+      databaseId = cleanStr(opts.databaseId);
+      databaseIdSource = "--database-id";
+    } else {
+      databaseId = configDatabaseId;
+      databaseIdSource = configSourceLabel;
+    }
+
+    if (opts?.customDomain !== undefined) {
+      customDomains = parseCustomDomains(opts.customDomain);
+      inheritedRoutes = [];
+      replaceRoutes = true;
+      routingSource = "--custom-domain";
+    } else {
+      customDomains = configRouting.customDomains;
+      inheritedRoutes = configRouting.normalRoutes;
+      replaceRoutes = false;
+      routingSource =
+        customDomains.length > 0 || inheritedRoutes.length > 0
+          ? configSourceLabel
+          : "default";
+    }
+
+    if (opts?.healthUrl !== undefined) {
+      explicitHealthUrl = cleanStr(opts.healthUrl);
+      healthUrlSource = "--health-url";
+    } else {
+      explicitHealthUrl = "";
+      healthUrlSource = "default";
+    }
   } else {
     baseWorkerName = prodBaseWorkerName;
     baseDatabaseName = prodBaseDatabaseName;
@@ -604,7 +789,7 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
       databaseIdSource = "CLOUDFLARE_D1_DATABASE_ID";
     } else {
       databaseId = configDatabaseId;
-      databaseIdSource = "wrangler.jsonc";
+      databaseIdSource = configSourceLabel;
     }
 
     if (opts?.customDomain !== undefined) {
@@ -623,7 +808,7 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
       replaceRoutes = false;
       routingSource =
         customDomains.length > 0 || inheritedRoutes.length > 0
-          ? "wrangler.jsonc"
+          ? configSourceLabel
           : "default";
     }
 
@@ -663,6 +848,7 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
 
   if (
     target === "production" &&
+    !isNonProdNamedEnv &&
     !cleanStr(opts?.databaseName) &&
     cleanStr(vars.CLOUDFLARE_D1_NAME) !== "" &&
     cleanStr(vars.CLOUDFLARE_D1_NAME) !== configDatabaseName &&
@@ -671,8 +857,21 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
     !isPlaceholderDatabaseId(configDatabaseId)
   ) {
     throw new Error(
-      `Target mismatch: CLOUDFLARE_D1_NAME="${databaseName}" differs from wrangler.jsonc database_name "${configDatabaseName}", ` +
-        `while wrangler.jsonc still pins database_id "${configDatabaseId}". Set matching CLOUDFLARE_D1_DATABASE_ID or use --target preview.`,
+      `Target mismatch: CLOUDFLARE_D1_NAME="${databaseName}" differs from ${configSourceLabel} database_name "${configDatabaseName}", ` +
+        `while ${configSourceLabel} still pins database_id "${configDatabaseId}". Set matching CLOUDFLARE_D1_DATABASE_ID or use --target preview.`,
+    );
+  }
+
+  if (
+    isNonProdNamedEnv &&
+    !isPlaceholderDatabaseId(databaseId) &&
+    !isPlaceholderDatabaseId(prodBaseDatabaseId) &&
+    databaseId.toLowerCase() === prodBaseDatabaseId.toLowerCase() &&
+    databaseName.toLowerCase() !== prodBaseDatabaseName.toLowerCase()
+  ) {
+    throw new Error(
+      `Target mismatch: Wrangler environment "env.${effectiveEnvName}" configures database_name "${databaseName}", ` +
+        `but its database_id "${databaseId}" matches production D1 "${prodBaseDatabaseName}"!`,
     );
   }
 
@@ -809,6 +1008,7 @@ export function resolveDeployTarget(opts, vars = {}, baseConfig = {}) {
 
   return {
     target,
+    ...(effectiveEnvName ? { envName: effectiveEnvName } : {}),
     workerName,
     databaseName,
     databaseId,
@@ -835,6 +1035,22 @@ function rebaseWranglerSectionPaths(
   if (!section || typeof section !== "object") return;
   if (typeof section.main === "string") {
     section.main = rebasePath(section.main, repoRoot, configDir);
+  }
+  if (typeof section.tsconfig === "string") {
+    section.tsconfig = rebasePath(section.tsconfig, repoRoot, configDir);
+  }
+  if (typeof section.base_dir === "string") {
+    section.base_dir = rebasePath(section.base_dir, repoRoot, configDir);
+  }
+  if (
+    section.build &&
+    typeof section.build === "object" &&
+    typeof section.build.cwd === "string"
+  ) {
+    section.build = {
+      ...section.build,
+      cwd: rebasePath(section.build.cwd, repoRoot, configDir),
+    };
   }
   if (section.assets && typeof section.assets.directory === "string") {
     section.assets.directory = rebasePath(
@@ -863,15 +1079,16 @@ function rebaseWranglerSectionPaths(
 }
 
 /**
- * Build a resolved Wrangler JSON config suitable for writing into `.wrangler/`
- * without modifying tracked `wrangler.jsonc`.
+ * Build a resolved Wrangler JSON config suitable for writing into a per-run
+ * temporary directory under `.wrangler/` without modifying tracked `wrangler.jsonc`.
  *
- * When `replaceRoutes` is true (or `target === "preview"`, or `replaceRoutes`
- * was omitted while `customDomains` is non-empty), BOTH singular `route` and
- * plural `routes` are cleared before applying any custom domains, guaranteeing
- * preview configs never inherit production routes. When `replaceRoutes` is
- * explicitly false in `production`, native `route` / `routes` in `wrangler.jsonc`
- * are preserved verbatim without converting normal routes into `custom_domain`.
+ * - When `envName` targets `env.<envName>`, updates `env.<envName>.name` and
+ *   `env.<envName>.d1_databases` directly (without overwriting top-level `name`
+ *   or top-level `d1_databases`, avoiding Wrangler `<name>-<env>` double-suffixing).
+ * - When `replaceRoutes` is true (or `target === "preview"`, or `replaceRoutes`
+ *   was omitted while `customDomains` is non-empty), BOTH singular `route` and
+ *   plural `routes` are cleared before applying any custom domains, guaranteeing
+ *   preview configs never inherit production routes.
  */
 export function buildResolvedWranglerConfig(
   baseConfig,
@@ -888,12 +1105,20 @@ export function buildResolvedWranglerConfig(
   } = {},
 ) {
   const next = structuredClone(baseConfig);
+  const normalizedEnv = cleanStr(envName) || undefined;
+  const hasSelectedEnv = Boolean(
+    normalizedEnv &&
+      next.env &&
+      typeof next.env === "object" &&
+      next.env[normalizedEnv] &&
+      typeof next.env[normalizedEnv] === "object",
+  );
   const shouldReplaceRoutes =
     replaceRoutes !== undefined
       ? Boolean(replaceRoutes || target === "preview")
       : target === "preview" || customDomains.length > 0;
 
-  if (workerName) {
+  if (!hasSelectedEnv && workerName) {
     next.name = workerName;
   }
 
@@ -902,14 +1127,14 @@ export function buildResolvedWranglerConfig(
     configDir,
     databaseName,
     databaseId,
-    updateDbBinding: true,
+    updateDbBinding: !hasSelectedEnv,
   });
 
   if (next.env && typeof next.env === "object") {
     for (const [key, envSection] of Object.entries(next.env)) {
       if (!envSection || typeof envSection !== "object") continue;
-      const isSelectedEnv = Boolean(envName && key === envName);
-      if (isSelectedEnv && workerName && typeof envSection.name === "string") {
+      const isSelectedEnv = Boolean(normalizedEnv && key === normalizedEnv);
+      if (isSelectedEnv && workerName) {
         envSection.name = workerName;
       }
       rebaseWranglerSectionPaths(envSection, {
@@ -941,7 +1166,7 @@ export function buildResolvedWranglerConfig(
   if (shouldReplaceRoutes) {
     delete next.route;
     delete next.routes;
-    if (customDomains.length > 0 && !(envName && next.env?.[envName])) {
+    if (customDomains.length > 0 && !hasSelectedEnv) {
       next.routes = customDomains.map((pattern) => ({
         pattern,
         custom_domain: true,
@@ -956,6 +1181,47 @@ export function buildResolvedWranglerConfig(
   }
 
   return next;
+}
+
+/**
+ * Materialize a resolved Wrangler config into an isolated, per-invocation
+ * temporary directory under `.wrangler/` (`0700` dir, `0600` JSON file) and
+ * guarantee cleanup in `finally` so concurrent dry-run and live deploy runs
+ * never share or overwrite a mutable `.wrangler/deploy.json`.
+ */
+export async function withTemporaryWranglerConfig(
+  baseConfig,
+  buildOptions,
+  callback,
+) {
+  const repoRoot = buildOptions?.repoRoot ?? REPO_ROOT;
+  const wranglerRootDir = path.join(repoRoot, ".wrangler");
+  mkdirSync(wranglerRootDir, { recursive: true });
+  const runConfigDir = mkdtempSync(path.join(wranglerRootDir, "cf-deploy-"));
+  try {
+    chmodSync(runConfigDir, 0o700);
+    const configPath = path.join(runConfigDir, "deploy.json");
+    const resolved = buildResolvedWranglerConfig(baseConfig, {
+      ...buildOptions,
+      repoRoot,
+      configDir: runConfigDir,
+    });
+    writeFileSync(configPath, `${JSON.stringify(resolved, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    chmodSync(configPath, 0o600);
+    return await callback(configPath, resolved);
+  } finally {
+    rmSync(runConfigDir, { recursive: true, force: true });
+    try {
+      if (readdirSync(wranglerRootDir).length === 0) {
+        rmdirSync(wranglerRootDir);
+      }
+    } catch {
+      // Ignore concurrent activity inside .wrangler/.
+    }
+  }
 }
 
 /**
@@ -1034,6 +1300,7 @@ export async function preflightAuthPepper({
   apply,
   syncSecrets,
   workerName,
+  envName,
   vars,
   baseConfig,
   checkRemoteWorker,
@@ -1071,7 +1338,11 @@ export async function preflightAuthPepper({
     };
   }
 
-  const configPepper = validateAuthPepper(baseConfig?.vars?.AUTH_PEPPER, {
+  const normalizedEnv = cleanStr(envName) || undefined;
+  const activeConfigVars = normalizedEnv
+    ? baseConfig?.env?.[normalizedEnv]?.vars
+    : baseConfig?.vars;
+  const configPepper = validateAuthPepper(activeConfigVars?.AUTH_PEPPER, {
     required: false,
   });
 
@@ -1378,11 +1649,12 @@ async function runWrangler(args, options) {
   return runCommand(cmd, [...prefixArgs, ...args], options);
 }
 
-async function inspectRemoteWorkerSecrets(workerName, envName, cfEnv) {
+async function inspectRemoteWorkerSecrets(workerName, cfEnv) {
+  // `workerName` is already the resolved Cloudflare script name (including any
+  // `<name>-<env>` suffix for named environments). Do NOT also pass `--env`,
+  // because Wrangler's `getLegacyScriptName` appends `-${env}` a second time
+  // when both `--name` and `--env` are supplied.
   const secretListArgs = ["secret", "list", "--format", "json", "--name", workerName];
-  if (envName) {
-    secretListArgs.push("--env", envName);
-  }
   try {
     const res = await runWrangler(secretListArgs, {
       env: cfEnv,
@@ -1473,14 +1745,12 @@ async function main() {
 
   const wranglerPath = path.join(REPO_ROOT, "wrangler.jsonc");
   const baseConfig = parseWranglerJsonc(readFileSync(wranglerPath, "utf8"));
-  const dbBinding = Array.isArray(baseConfig.d1_databases)
-    ? baseConfig.d1_databases.find((db) => db.binding === "DB")
-    : undefined;
 
   // 0a) Resolve coherent target set & reject partial/cross-environment mismatches BEFORE any build or remote call!
   const resolvedTarget = resolveDeployTarget(opts, combinedVars, baseConfig);
   const {
     target,
+    envName,
     workerName,
     databaseName,
     customDomains,
@@ -1505,7 +1775,7 @@ async function main() {
     combinedVars.CLOUDFLARE_CREATE_D1 === "true";
 
   console.log(
-    `[cf-deploy] Target=${target} worker="${workerName}" d1="${databaseName}"` +
+    `[cf-deploy] Target=${target}${envName ? ` env="${envName}"` : ""} worker="${workerName}" d1="${databaseName}"` +
       `${isPlaceholderDatabaseId(databaseId) ? "" : ` (${databaseId})`}`,
   );
 
@@ -1519,10 +1789,10 @@ async function main() {
     apply: opts.apply,
     syncSecrets: opts.syncSecrets,
     workerName,
+    envName,
     vars: effectiveVars,
     baseConfig,
-    checkRemoteWorker: () =>
-      inspectRemoteWorkerSecrets(workerName, opts.envName, cfEnv),
+    checkRemoteWorker: () => inspectRemoteWorkerSecrets(workerName, cfEnv),
   });
   if (preflight.autoEnabledSync) {
     console.log(
@@ -1592,79 +1862,77 @@ async function main() {
     );
   }
 
-  // 3) Generate temporary resolved Wrangler config when target or fields differ from wrangler.jsonc.
-  const needsOverrideConfig =
-    target === "preview" ||
-    replaceRoutes ||
-    workerName !== baseConfig.name ||
-    databaseName !== dbBinding.database_name ||
-    databaseId !== dbBinding.database_id;
-
-  let configPath = wranglerPath;
-  if (needsOverrideConfig) {
-    const configDir = path.join(REPO_ROOT, ".wrangler");
-    mkdirSync(configDir, { recursive: true });
-    configPath = path.join(configDir, "deploy.json");
-    const resolved = buildResolvedWranglerConfig(baseConfig, {
+  // 3) Materialize the exact validated target into an isolated per-invocation
+  //    temporary Wrangler config file (cleaned up in `finally`) so concurrent
+  //    dry-runs and live deploys never share `.wrangler/deploy.json`, and
+  //    Wrangler always executes against the exact D1/Worker/routes verified above.
+  const deployRes = await withTemporaryWranglerConfig(
+    baseConfig,
+    {
       repoRoot: REPO_ROOT,
-      configDir,
       workerName,
       databaseName,
       databaseId,
       customDomains,
       replaceRoutes,
       target,
-      envName: opts.envName,
-    });
-    writeFileSync(configPath, `${JSON.stringify(resolved, null, 2)}\n`, "utf8");
-    console.log(
-      `[cf-deploy] Wrote resolved Wrangler config to ${path.relative(REPO_ROOT, configPath)}.`,
-    );
-  }
+      envName,
+    },
+    async (configPath) => {
+      console.log(
+        `[cf-deploy] Wrote isolated per-run Wrangler config to ${path.relative(REPO_ROOT, configPath)}.`,
+      );
+      const configArgs = ["--config", configPath];
+      if (envName) {
+        configArgs.push("--env", envName);
+      }
 
-  const configArgs = ["--config", configPath];
-  if (opts.envName) {
-    configArgs.push("--env", opts.envName);
-  }
+      // 4) Default dry-run stops after validating the Worker bundle locally.
+      if (opts.dryRun) {
+        console.log(
+          "[cf-deploy] Running Wrangler dry-run bundle check (no remote changes)...",
+        );
+        await deployWithOptionalSecretsFile(
+          ["deploy", "--dry-run", ...configArgs],
+          {
+            syncSecrets: preflight.shouldSyncSecrets,
+            secretsToSync: preflight.secretsToSync,
+            cfEnv,
+            captureOutput: false,
+          },
+        );
+        console.log(
+          "[cf-deploy] Dry-run completed cleanly (no remote changes made). Pass --apply to deploy to Cloudflare.",
+        );
+        return null;
+      }
 
-  // 4) Default dry-run stops after validating the Worker bundle (and --secrets-file when requested) locally.
-  if (opts.dryRun) {
-    console.log("[cf-deploy] Running Wrangler dry-run bundle check (no remote changes)...");
-    await deployWithOptionalSecretsFile(
-      ["deploy", "--dry-run", ...configArgs],
-      {
-        syncSecrets: preflight.shouldSyncSecrets,
-        secretsToSync: preflight.secretsToSync,
-        cfEnv,
-        captureOutput: false,
-      },
-    );
-    console.log(
-      "[cf-deploy] Dry-run completed cleanly (no remote changes made). Pass --apply to deploy to Cloudflare.",
-    );
-    return;
-  }
+      // 5) Apply remote D1 migrations against binding name DB.
+      if (!opts.skipMigrations) {
+        console.log("[cf-deploy] Applying remote D1 migrations (binding: DB)...");
+        await runWrangler(
+          ["d1", "migrations", "apply", "DB", "--remote", ...configArgs],
+          { env: cfEnv },
+        );
+      }
 
-  // 5) Apply remote D1 migrations against binding name DB.
-  if (!opts.skipMigrations) {
-    console.log("[cf-deploy] Applying remote D1 migrations (binding: DB)...");
-    await runWrangler(
-      ["d1", "migrations", "apply", "DB", "--remote", ...configArgs],
-      { env: cfEnv },
-    );
-  }
-
-  // 6) Atomically deploy Worker + Static Assets + Secrets (via --secrets-file) in ONE version.
-  console.log(`[cf-deploy] Deploying Worker "${workerName}"...`);
-  const deployRes = await deployWithOptionalSecretsFile(
-    ["deploy", "--keep-vars", ...configArgs],
-    {
-      syncSecrets: preflight.shouldSyncSecrets,
-      secretsToSync: preflight.secretsToSync,
-      cfEnv,
-      captureOutput: true,
+      // 6) Atomically deploy Worker + Static Assets + Secrets (via --secrets-file) in ONE version.
+      console.log(`[cf-deploy] Deploying Worker "${workerName}"...`);
+      return deployWithOptionalSecretsFile(
+        ["deploy", "--keep-vars", ...configArgs],
+        {
+          syncSecrets: preflight.shouldSyncSecrets,
+          secretsToSync: preflight.secretsToSync,
+          cfEnv,
+          captureOutput: true,
+        },
+      );
     },
   );
+
+  if (opts.dryRun || !deployRes) {
+    return;
+  }
 
   // 7) Mandatory post-deploy /api/health verification (verifies Worker + AUTH_PEPPER + D1).
   const healthUrl = resolveDeployedHealthUrl({
