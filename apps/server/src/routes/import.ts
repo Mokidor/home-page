@@ -144,7 +144,7 @@ function maxId(rows: ReadonlyArray<{ id: number }>): number {
 /** Bound parameters per inserted row (must stay <= 100 per statement). */
 const PARAMS_PER_PAGE_ROW = 8;
 const PARAMS_PER_GROUP_ROW = 8;
-const PARAMS_PER_LINK_ROW = 12;
+const PARAMS_PER_LINK_ROW = 13;
 const PARAMS_PER_ENGINE_ROW = 7;
 
 export function importRoutes(deps: AppDeps): Hono<AppEnv> {
@@ -470,6 +470,7 @@ export function importRoutes(deps: AppDeps): Hono<AppEnv> {
         iconValue: l.iconValue,
         accent: l.accent,
         size: l.size,
+        rarity: l.rarity ?? null,
         position: l.position,
         createdAt: ts,
         updatedAt: ts,
@@ -679,6 +680,7 @@ export function importRoutes(deps: AppDeps): Hono<AppEnv> {
               iconValue: fl.iconValue,
               accent: fl.accent,
               size: fl.size,
+              rarity: fl.rarity ?? null,
               position: fl.position,
               createdAt: ts,
               updatedAt: ts,

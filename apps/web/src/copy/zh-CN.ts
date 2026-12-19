@@ -82,6 +82,13 @@ export const zhCN = {
   "form.title": "标题",
   "form.description": "描述",
   "form.size": "尺寸",
+  "form.rarity": "边框特效",
+  "form.rarityAuto": "随机",
+  "form.rarity.N": "银霜",
+  "form.rarity.R": "冰蓝",
+  "form.rarity.SR": "紫晶",
+  "form.rarity.SSR": "鎏金",
+  "form.rarity.UR": "幻彩",
   "form.saveLink": "保存链接",
   "form.addLink": "添加链接",
 
@@ -103,6 +110,7 @@ export const zhCN = {
   "settings.close": "关闭设置",
   "settings.themePreset": "主题预设",
   "settings.colorScheme": "配色方案",
+  "settings.cardSize": "标签卡牌尺寸",
   "settings.language": "语言",
   "settings.scheme.auto": "自动",
   "settings.scheme.dark": "深色",
@@ -134,6 +142,13 @@ export const zhCN = {
 
   // Cards
   "card.edit": "编辑 {title}",
+  "card.openLink": "点击访问",
+  "cardSize.label": "卡牌尺寸",
+  "cardSize.compact": "紧凑",
+  "cardSize.standard": "标准",
+  "cardSize.large": "宽大",
+  "cardSize.xl": "巨幅",
+  "cardSize.reset": "重置",
 
   // Tabs
   "tabs.ariaLabel": "页面",

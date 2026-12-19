@@ -159,6 +159,7 @@ export function toOptimisticLink(
     iconValue: input.iconValue === undefined ? null : input.iconValue,
     accent: input.accent === undefined ? null : input.accent,
     size: input.size ?? "1x",
+    rarity: input.rarity === undefined ? null : input.rarity,
     position,
     createdAt: now,
     updatedAt: now,

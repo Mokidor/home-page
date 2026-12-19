@@ -3,6 +3,7 @@ import {
   httpUrlSchema,
   idSchema,
   linkIconTypeSchema,
+  linkRaritySchema,
   linkSizeSchema,
   positionSchema,
   timestampSchema,
@@ -19,6 +20,7 @@ export const linkSchema = z.object({
   iconValue: z.string().nullable(),
   accent: z.string().nullable(),
   size: linkSizeSchema,
+  rarity: linkRaritySchema.nullable().optional(),
   position: positionSchema,
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
@@ -33,6 +35,7 @@ export const createLinkSchema = z.object({
   iconValue: z.string().nullable().optional(),
   accent: z.string().nullable().optional(),
   size: linkSizeSchema.optional(),
+  rarity: linkRaritySchema.nullable().optional(),
 });
 
 export const updateLinkSchema = z
@@ -45,6 +48,7 @@ export const updateLinkSchema = z
     iconValue: z.string().nullable().optional(),
     accent: z.string().nullable().optional(),
     size: linkSizeSchema.optional(),
+    rarity: linkRaritySchema.nullable().optional(),
   })
   .refine((obj) => Object.keys(obj).length > 0, {
     message: "At least one field is required",
@@ -56,3 +60,4 @@ export const linkResponseSchema = linkSchema;
 export const linkUrlFieldSchema = httpUrlSchema;
 export const linkSizeFieldSchema = linkSizeSchema;
 export const linkIconTypeFieldSchema = linkIconTypeSchema;
+export const linkRarityFieldSchema = linkRaritySchema;

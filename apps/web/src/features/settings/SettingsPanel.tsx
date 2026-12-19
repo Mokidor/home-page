@@ -43,6 +43,7 @@ import "./settings-panel.css";
 import { DataSection } from "./DataSection";
 import { WallpaperSection } from "./WallpaperSection";
 import { CssSection } from "../theme/CssSection";
+import { CardSizeSettingsSection } from "../cards/CardSizeControl";
 
 // Single source in @beacon/shared (v3 §E); re-exported for tests/back-compat.
 export { APP_VERSION };
@@ -385,6 +386,9 @@ export function SettingsPanel({
               </div>
             )}
           </section>
+
+          {/* --- Card size --- */}
+          <CardSizeSettingsSection />
 
           {/* --- Language --- */}
           <section className="bs-settings-section" data-section="locale">
