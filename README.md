@@ -41,11 +41,11 @@ Click **Deploy to Cloudflare** above (or import the repo in Cloudflare Dashboard
 
 - Cloudflare provisions D1 (`DB`) automatically and prompts for `AUTH_PEPPER` via `.dev.vars.example` + `package.json` `cloudflare.bindings`.
 - Build command: `pnpm build`
-- Deploy command: `pnpm run deploy` (verifies `AUTH_PEPPER` before any remote write, applies remote D1 migrations by binding name `DB`, and deploys the Worker + Static Assets).
+- Deploy command: `pnpm run deploy` (verifies `AUTH_PEPPER` before any remote write, auto-bundles a provided `AUTH_PEPPER` via `--secrets-file` on initial deploy when the Worker has no remote secret yet, applies remote D1 migrations by binding name `DB`, deploys the Worker + Static Assets, and verifies `/api/health`).
 
 ### Option B: GitHub Actions (`.github/workflows/deploy-cloudflare.yml`)
 
-Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets. Manual `workflow_dispatch` runs select targets as a paired environment set (`target_env`: `preview` or `production`, default `preview` + `dry_run=true`) so preview runs never inherit production's D1 `database_id`, custom domain, or health URL; set `CLOUDFLARE_DEPLOY=true` for automatic `production` deploys on push to `main`.
+Configure `CLOUDFLARE_API_TOKEN`, `AUTH_PEPPER` (and optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_D1_DATABASE_ID`) in repository Actions Secrets. Manual `workflow_dispatch` runs select targets as a paired environment set (`target_env`: `preview` or `production`, default `preview` + `dry_run=true`) so preview runs clear any inherited `wrangler.jsonc` `route` / `routes` and never inherit production's D1 `database_id`, custom domain, or health URL; set `CLOUDFLARE_DEPLOY=true` for automatic `production` deploys on push to `main`.
 
 ### Option C: Local CLI & local Workers dev
 
@@ -59,7 +59,7 @@ pnpm cf:dev
 # Default dry-run preview (no remote D1 or Worker mutations)
 pnpm cf:deploy
 
-# Execute isolated preview deploy (never inherits production D1 ID, custom domain, or health URL)
+# Execute isolated preview deploy (clears inherited production route/routes and never inherits production D1 ID or health URL)
 pnpm cf:deploy --target preview --apply --create-db --sync-secrets
 
 # Execute production deploy (preflights target coherence & AUTH_PEPPER, publishes via --secrets-file, and verifies /api/health)

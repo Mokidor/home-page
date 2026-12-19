@@ -9,12 +9,15 @@ import {
   buildSecretsFileJson,
   collectSecretsToSync,
   hasRemoteSecret,
+  hostMatchesNormalRoute,
+  inspectWranglerRoutes,
   isPlaceholderAuthPepper,
   isPlaceholderDatabaseId,
   parseCreatedD1Id,
   parseCustomDomains,
   parseD1ListJson,
   parseDeployArgs,
+  parseNormalRoutePattern,
   parseSecretListJson,
   parseWranglerJsonc,
   preflightAuthPepper,
@@ -168,7 +171,43 @@ describe("cf-deploy helpers", () => {
     expect(hasRemoteSecret("[]", "AUTH_PEPPER")).toBe(false);
   });
 
-  it("selects target sets per environment and rejects cross-wired D1, Worker, domain, or health URL configs", () => {
+  it("distinguishes normal Wrangler route/routes from custom_domain entries", () => {
+    expect(
+      parseCustomDomains("https://home.example.com/, nav.example.com, HOME.example.com"),
+    ).toEqual(["home.example.com", "nav.example.com"]);
+
+    // Rejects wildcards and non-root path routes passed as custom domains
+    expect(() => parseCustomDomains("example.com/*")).toThrow(/Invalid custom domain/);
+    expect(() => parseCustomDomains("*.example.com")).toThrow(/Invalid custom domain/);
+    expect(() => parseCustomDomains("example.com/beacon")).toThrow(/Invalid custom domain/);
+
+    const wildcardSub = parseNormalRoutePattern("*.example.com/*");
+    expect(wildcardSub).toEqual({
+      pattern: "*.example.com/*",
+      hostPattern: "*.example.com",
+      pathPart: "/*",
+      hasWildcardHost: true,
+    });
+    expect(hostMatchesNormalRoute("sub.example.com", wildcardSub)).toBe(true);
+    expect(hostMatchesNormalRoute("example.com", wildcardSub)).toBe(false);
+
+    const mixedCfg = {
+      ...BASE_WRANGLER_CFG,
+      route: "singular.example.com/*",
+      routes: [
+        { pattern: "home.example.com", custom_domain: true },
+        { pattern: "zone.example.com/nav/*", zone_name: "example.com" },
+      ],
+    };
+    const inspected = inspectWranglerRoutes(mixedCfg);
+    expect(inspected.customDomains).toEqual(["home.example.com"]);
+    expect(inspected.normalRoutes.map((r: { pattern: string }) => r.pattern)).toEqual([
+      "singular.example.com/*",
+      "zone.example.com/nav/*",
+    ]);
+  });
+
+  it("selects target sets per environment and rejects cross-wired D1, Worker, route, domain, or health URL configs", () => {
     const prodEnv = {
       CLOUDFLARE_WORKER_NAME: "beacon",
       CLOUDFLARE_D1_NAME: "beacon",
@@ -184,12 +223,15 @@ describe("cf-deploy helpers", () => {
       databaseName: "beacon",
       databaseId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
       customDomains: ["home.example.com"],
+      inheritedRoutes: [],
+      replaceRoutes: true,
       explicitHealthUrl: "https://home.example.com",
     });
 
-    // 2) Preview target NEVER inherits production D1 ID, custom domain, health URL, or wrangler.jsonc routes!
-    const cfgWithProdRoutesAndDbId = {
+    // 2) Preview target NEVER inherits production D1 ID, custom domain, health URL, or wrangler.jsonc singular route / plural routes!
+    const cfgWithSingularProdRouteAndDbId = {
       ...BASE_WRANGLER_CFG,
+      route: "prod.example.com/*",
       routes: [{ pattern: "home.example.com", custom_domain: true }],
       d1_databases: [
         {
@@ -199,15 +241,32 @@ describe("cf-deploy helpers", () => {
       ],
     };
     expect(
-      resolveDeployTarget({ target: "preview" }, prodEnv, cfgWithProdRoutesAndDbId),
+      resolveDeployTarget({ target: "preview" }, prodEnv, cfgWithSingularProdRouteAndDbId),
     ).toEqual({
       target: "preview",
       workerName: "beacon-preview",
       databaseName: "beacon-preview",
       databaseId: PLACEHOLDER_D1_ID,
       customDomains: [],
+      inheritedRoutes: [],
+      replaceRoutes: true,
       explicitHealthUrl: "",
     });
+
+    // 2b) Production without custom-domain env preserves native singular route as inheritedRoutes (replaceRoutes=false)
+    const cfgSingularRouteOnly = {
+      ...BASE_WRANGLER_CFG,
+      route: { pattern: "nav.example.com/*", zone_name: "example.com" },
+    };
+    const prodNativeRoute = resolveDeployTarget(
+      {},
+      { CLOUDFLARE_DEPLOY_URL: "https://nav.example.com" },
+      cfgSingularRouteOnly,
+    );
+    expect(prodNativeRoute.customDomains).toEqual([]);
+    expect(prodNativeRoute.replaceRoutes).toBe(false);
+    expect(prodNativeRoute.inheritedRoutes).toHaveLength(1);
+    expect(prodNativeRoute.inheritedRoutes[0]?.pattern).toBe("nav.example.com/*");
 
     // 3) Overriding --database-name while production CLOUDFLARE_D1_DATABASE_ID is set MUST fail fast!
     expect(() =>
@@ -223,11 +282,11 @@ describe("cf-deploy helpers", () => {
       resolveDeployTarget(
         {},
         { CLOUDFLARE_D1_NAME: "beacon-other" },
-        cfgWithProdRoutesAndDbId,
+        cfgWithSingularProdRouteAndDbId,
       ),
     ).toThrow(/CLOUDFLARE_D1_NAME="beacon-other" differs from wrangler\.jsonc/);
 
-    // 5) Overriding --worker-name without D1 override or while inheriting custom domain / health URL MUST fail!
+    // 5) Overriding --worker-name without D1 override or while inheriting custom domain OR singular route MUST fail!
     expect(() =>
       resolveDeployTarget(
         { workerName: "beacon-test" },
@@ -248,7 +307,19 @@ describe("cf-deploy helpers", () => {
       ),
     ).toThrow(/while still inheriting custom domain/);
 
-    // 6) Mismatched health URL host vs custom domain or worker name MUST fail!
+    expect(() =>
+      resolveDeployTarget(
+        {
+          workerName: "beacon-test",
+          databaseName: "beacon-test-db",
+          databaseId: "11111111-2222-3333-4444-555555555555",
+        },
+        {},
+        cfgSingularRouteOnly,
+      ),
+    ).toThrow(/while still inheriting route\(s\) \[nav\.example\.com\/\*\]/);
+
+    // 6) Mismatched health URL host vs custom domain, normal route, or worker name MUST fail!
     expect(() =>
       resolveDeployTarget(
         {},
@@ -262,6 +333,14 @@ describe("cf-deploy helpers", () => {
 
     expect(() =>
       resolveDeployTarget(
+        {},
+        { CLOUDFLARE_DEPLOY_URL: "https://wrong-host.example.com" },
+        cfgSingularRouteOnly,
+      ),
+    ).toThrow(/does not match configured custom domain\(s\)\/route\(s\)/);
+
+    expect(() =>
+      resolveDeployTarget(
         { target: "preview" },
         {
           ...prodEnv,
@@ -271,7 +350,7 @@ describe("cf-deploy helpers", () => {
       ),
     ).toThrow(/points to Worker "beacon", not target Worker "beacon-preview"/);
 
-    // 7) Preview colliding with production Worker, D1 name, D1 UUID, or custom domain MUST fail!
+    // 7) Preview colliding with production Worker, D1 name, D1 UUID, custom domain, OR singular/wildcard route MUST fail!
     expect(() =>
       resolveDeployTarget(
         { target: "preview" },
@@ -293,48 +372,107 @@ describe("cf-deploy helpers", () => {
         BASE_WRANGLER_CFG,
       ),
     ).toThrow(/Preview target collision: preview custom domain/);
+
+    expect(() =>
+      resolveDeployTarget(
+        { target: "preview" },
+        { CLOUDFLARE_PREVIEW_CUSTOM_DOMAIN: "nav.example.com" },
+        cfgSingularRouteOnly,
+      ),
+    ).toThrow(/overlaps production route "nav\.example\.com\/\*"/);
+
+    expect(() =>
+      resolveDeployTarget(
+        { target: "preview" },
+        { CLOUDFLARE_PREVIEW_DEPLOY_URL: "https://nav.example.com" },
+        cfgSingularRouteOnly,
+      ),
+    ).toThrow(/Preview target collision: preview health URL/);
   });
 
-  it("rebases Wrangler paths and strips inherited routes when replaceRoutes is active", () => {
-    const baseWithRoutes = {
+  it("rebases Wrangler paths, preserves native production routes when not overridden, and clears BOTH singular route and plural routes in preview", () => {
+    const baseWithSingularAndPluralRoutes = {
       ...BASE_WRANGLER_CFG,
+      workers_dev: false,
+      route: "prod-singular.example.com/*",
       routes: [{ pattern: "prod.example.com", custom_domain: true }],
+      env: {
+        production: {
+          route: "env-prod.example.com/*",
+          routes: ["env-prod2.example.com/*"],
+        },
+      },
     };
 
-    const resolvedProd = buildResolvedWranglerConfig(baseWithRoutes, {
-      repoRoot: "/repo",
-      configDir: "/repo/.wrangler",
-      workerName: "my-beacon",
-      databaseName: "my-beacon-db",
-      databaseId: "12345678-1234-1234-1234-1234567890ab",
-      customDomains: parseCustomDomains("https://home.example.com/, nav.example.com"),
-      replaceRoutes: true,
-    });
+    const resolvedProdOverride = buildResolvedWranglerConfig(
+      baseWithSingularAndPluralRoutes,
+      {
+        repoRoot: "/repo",
+        configDir: "/repo/.wrangler",
+        workerName: "my-beacon",
+        databaseName: "my-beacon-db",
+        databaseId: "12345678-1234-1234-1234-1234567890ab",
+        customDomains: parseCustomDomains("https://home.example.com/, nav.example.com"),
+        replaceRoutes: true,
+      },
+    );
 
-    expect(resolvedProd.name).toBe("my-beacon");
-    expect(resolvedProd.main).toBe("../apps/server/src/worker.ts");
-    expect(resolvedProd.assets.directory).toBe("../apps/web/dist");
-    expect(resolvedProd.d1_databases[0]).toEqual({
+    expect(resolvedProdOverride.name).toBe("my-beacon");
+    expect(resolvedProdOverride.main).toBe("../apps/server/src/worker.ts");
+    expect(resolvedProdOverride.assets.directory).toBe("../apps/web/dist");
+    expect(resolvedProdOverride.d1_databases[0]).toEqual({
       binding: "DB",
       database_name: "my-beacon-db",
       database_id: "12345678-1234-1234-1234-1234567890ab",
       migrations_dir: "../packages/db/migrations",
     });
-    expect(resolvedProd.routes).toEqual([
+    expect(resolvedProdOverride.route).toBeUndefined();
+    expect(resolvedProdOverride.routes).toEqual([
       { pattern: "home.example.com", custom_domain: true },
       { pattern: "nav.example.com", custom_domain: true },
     ]);
 
-    const resolvedPreview = buildResolvedWranglerConfig(baseWithRoutes, {
+    // Preview clears BOTH singular `route` AND plural `routes` (and env.*.route/routes),
+    // and resets `workers_dev: false` when preview has no custom domain!
+    const resolvedPreview = buildResolvedWranglerConfig(
+      baseWithSingularAndPluralRoutes,
+      {
+        repoRoot: "/repo",
+        configDir: "/repo/.wrangler",
+        workerName: "beacon-preview",
+        databaseName: "beacon-preview",
+        databaseId: PLACEHOLDER_D1_ID,
+        customDomains: [],
+        replaceRoutes: true,
+        target: "preview",
+      },
+    );
+    expect(resolvedPreview.route).toBeUndefined();
+    expect(resolvedPreview.routes).toBeUndefined();
+    expect(resolvedPreview.workers_dev).toBeUndefined();
+    expect(resolvedPreview.env.production.route).toBeUndefined();
+    expect(resolvedPreview.env.production.routes).toBeUndefined();
+
+    // Production without custom-domain override preserves native normal `route` verbatim (no conversion to custom_domain: true!)
+    const baseSingularZoneRoute = {
+      ...BASE_WRANGLER_CFG,
+      route: { pattern: "example.com/beacon/*", zone_name: "example.com" },
+    };
+    const resolvedProdNative = buildResolvedWranglerConfig(baseSingularZoneRoute, {
       repoRoot: "/repo",
       configDir: "/repo/.wrangler",
-      workerName: "beacon-preview",
-      databaseName: "beacon-preview",
-      databaseId: PLACEHOLDER_D1_ID,
+      workerName: "beacon",
+      databaseName: "beacon",
+      databaseId: "12345678-1234-1234-1234-1234567890ab",
       customDomains: [],
-      replaceRoutes: true,
+      replaceRoutes: false,
+      target: "production",
     });
-    expect(resolvedPreview.routes).toBeUndefined();
+    expect(resolvedProdNative.route).toEqual({
+      pattern: "example.com/beacon/*",
+      zone_name: "example.com",
+    });
+    expect(resolvedProdNative.routes).toBeUndefined();
   });
 
   it("rejects missing, too-short, or example-placeholder AUTH_PEPPER values", () => {
@@ -420,7 +558,7 @@ describe("cf-deploy helpers", () => {
     expect(helpRes.stdout).toContain("--secrets-file");
   });
 
-  it("preflights AUTH_PEPPER before any remote D1 or Worker write", async () => {
+  it("preflights AUTH_PEPPER before any remote D1 or Worker write and auto-syncs on initial deploy when AUTH_PEPPER is provided", async () => {
     const checkNeverCalled = vi.fn();
 
     await expect(
@@ -435,6 +573,7 @@ describe("cf-deploy helpers", () => {
     ).rejects.toThrow(/Missing required AUTH_PEPPER/);
     expect(checkNeverCalled).not.toHaveBeenCalled();
 
+    // Initial deploy without AUTH_PEPPER in env/.dev.vars fails fast
     await expect(
       preflightAuthPepper({
         apply: true,
@@ -449,6 +588,22 @@ describe("cf-deploy helpers", () => {
       }),
     ).rejects.toThrow(/does not exist yet \(initial deploy\)/);
 
+    // Initial deploy with placeholder AUTH_PEPPER in .dev.vars fails fast
+    await expect(
+      preflightAuthPepper({
+        apply: true,
+        syncSecrets: false,
+        workerName: "beacon-new",
+        vars: { AUTH_PEPPER: "change-me-to-a-long-random-secret" },
+        baseConfig: {},
+        checkRemoteWorker: async () => ({
+          workerExists: false,
+          hasAuthPepper: false,
+        }),
+      }),
+    ).rejects.toThrow(/example placeholder/);
+
+    // Existing Worker missing AUTH_PEPPER without local AUTH_PEPPER fails fast
     await expect(
       preflightAuthPepper({
         apply: true,
@@ -463,11 +618,35 @@ describe("cf-deploy helpers", () => {
       }),
     ).rejects.toThrow(/does not have secret AUTH_PEPPER configured/);
 
+    // Default `pnpm deploy` (syncSecrets: false) on initial deploy WITH valid AUTH_PEPPER auto-enables --secrets-file sync!
+    const defaultInitialOk = await preflightAuthPepper({
+      apply: true,
+      syncSecrets: false,
+      workerName: "beacon-new-default",
+      vars: {
+        AUTH_PEPPER: "9f8e7d6c5b4a39281726354433221100",
+        OPENWEATHER_API_KEY: "ow-initial-123",
+      },
+      baseConfig: {},
+      checkRemoteWorker: async () => ({
+        workerExists: false,
+        hasAuthPepper: false,
+      }),
+    });
+    expect(defaultInitialOk.workerExists).toBe(false);
+    expect(defaultInitialOk.shouldSyncSecrets).toBe(true);
+    expect(defaultInitialOk.autoEnabledSync).toBe(true);
+    expect(defaultInitialOk.secretsToSync).toEqual([
+      ["AUTH_PEPPER", "9f8e7d6c5b4a39281726354433221100"],
+      ["OPENWEATHER_API_KEY", "ow-initial-123"],
+    ]);
+
+    // Upgrade deploy (remote Worker already has AUTH_PEPPER) with syncSecrets: false preserves remote secret untouched
     const existingOk = await preflightAuthPepper({
       apply: true,
       syncSecrets: false,
       workerName: "beacon-prod",
-      vars: {},
+      vars: { AUTH_PEPPER: "change-me-to-a-long-random-secret" },
       baseConfig: {},
       checkRemoteWorker: async () => ({
         workerExists: true,
@@ -476,7 +655,10 @@ describe("cf-deploy helpers", () => {
     });
     expect(existingOk.workerExists).toBe(true);
     expect(existingOk.remoteHasAuthPepper).toBe(true);
+    expect(existingOk.shouldSyncSecrets).toBe(false);
+    expect(existingOk.secretsToSync).toEqual([]);
 
+    // Explicit --sync-secrets always syncs
     const initialOk = await preflightAuthPepper({
       apply: true,
       syncSecrets: true,
@@ -489,6 +671,7 @@ describe("cf-deploy helpers", () => {
       }),
     });
     expect(initialOk.workerExists).toBe(false);
+    expect(initialOk.shouldSyncSecrets).toBe(true);
     expect(initialOk.secretsToSync).toEqual([
       ["AUTH_PEPPER", "9f8e7d6c5b4a39281726354433221100"],
     ]);
@@ -513,6 +696,18 @@ describe("cf-deploy helpers", () => {
         deployOutput: "Deployed beacon triggers\n  home.example.org (custom domain)\n",
       }),
     ).toBe("https://home.example.org/api/health");
+
+    expect(
+      resolveDeployedHealthUrl({
+        deployOutput: "Deployed beacon triggers\n  nav.example.org/* (zone name: example.org)\n",
+      }),
+    ).toBe("https://nav.example.org/api/health");
+
+    expect(() =>
+      resolveDeployedHealthUrl({
+        deployOutput: "Deployed beacon triggers\n  *.example.org/* (zone name: example.org)\n",
+      }),
+    ).toThrow(/Mandatory post-deploy \/api\/health check could not determine/);
 
     expect(() => resolveDeployedHealthUrl({ deployOutput: "Uploaded only" })).toThrow(
       /Mandatory post-deploy \/api\/health check could not determine/,
